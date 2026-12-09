@@ -243,7 +243,7 @@ function toGovOpportunityV1(row, identity = {}) {
       isCourtesyPosting: false,
       postingSource: {
         name: row.agency ? String(row.agency) : 'unknown',
-        portal: 'bonfire',
+        portal: row.source ? String(row.source) : 'bonfire',
         url: row.sourceUrl ? String(row.sourceUrl) : null,
       },
       leadBuyer: {

@@ -7,6 +7,7 @@ import {
 } from '../store/slices/opportunitySlice';
 import OpportunityDetail from '../components/opportunities/OpportunityDetail';
 import UpgradePrompt from '../components/common/UpgradePrompt';
+import GovPursuePanel from '../components/opportunities/GovPursuePanel';
 
 function OpportunityDetailPage() {
   const { id } = useParams();
@@ -14,6 +15,7 @@ function OpportunityDetailPage() {
   const { currentItem, detailLoading, error } = useSelector(
     (state) => state.opportunities
   );
+  const isAdmin = useSelector((state) => state.auth?.user?.role === 'admin');
 
   useEffect(() => {
     dispatch(fetchOpportunityById(id));
@@ -44,6 +46,8 @@ function OpportunityDetailPage() {
         )}
 
         <OpportunityDetail opportunity={currentItem} loading={detailLoading} />
+
+        {!detailLoading && <GovPursuePanel opportunity={currentItem} isAdmin={isAdmin} />}
       </div>
     </div>
   );

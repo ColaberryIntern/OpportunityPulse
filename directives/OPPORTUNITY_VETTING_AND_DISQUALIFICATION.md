@@ -22,12 +22,13 @@ Read the governing docs and answer each gate. **Any single hard gate = NO_BID.**
 
 | Gate | What kills it | Disqualifier code |
 |---|---|---|
-| **Security certification** | Mandatory at submission: TX-RAMP, SOC 2, StateRAMP/GovRAMP, FedRAMP, CJIS, FIPS, HECVAT | `CERT_WALL` |
-| **Domain fit** | Not Colaberry's lane: construction, AV/hardware install, property management, social-services delivery, building automation/HVAC, field inspection | `DOMAIN_MISMATCH` |
+| **Security certification** | Mandatory at submission: TX-RAMP, SOC 2, StateRAMP/GovRAMP, FedRAMP, CJIS, FIPS, HECVAT. **See "Cert posture" below — a wall on a cert we're *acquiring* is a watchlist conditional, not a dead no-bid.** | `CERT_WALL` |
+| **Domain fit** | Not Colaberry's lane: construction, AV/hardware install, property management, social-services delivery, building automation/HVAC, field inspection, **or physical FIELD LABOR (in-person survey/interviewing, field data collection, on-site staffing) — the work itself is people in the field, not a software build** | `DOMAIN_MISMATCH` |
 | **Scale / financial** | Enterprise outsourcing, parent guarantee, source-code escrow, $20M+ capacity | `SCALE_WALL` |
 | **Experience gate** | Mandatory N years of *specific* prior work ("5 years infill-housing financial modeling", "3 prior like-for-like deployments") | `EXPERIENCE_GATE` |
 | **Product required** | Wants an existing commercial product in a vertical we don't have (EPM, transportation, licensing, AI-video SaaS) | `PRODUCT_REQUIRED` |
-| **Physical delivery** | Furnish-and-install hardware, bid bond, IFB plans/drawings, on-site operations | `PHYSICAL_INSTALL` |
+| **Physical delivery** | Furnish-and-install hardware, bid bond, IFB plans/drawings, on-site operations, **data-center/server hardware buildout, equipment procurement, structured cabling, or field maintenance of physical devices/sensors (e.g. flood-warning equipment)** | `PHYSICAL_INSTALL` |
+| **Professional license** | A state **professional license** required to perform/stamp the work — licensed PE, Certified General/Residential Appraiser, licensed surveyor/architect. **Distinct from `CERT_WALL`: a license is a regulated profession we don't practice, reachable only by teaming with a licensed firm — never by spend, so it never counts as cert-ROI "addressable."** | `LICENSE_GATE` |
 | **Set-aside ineligible** | Reserved for a cert we lack: 8(a), WOSB/EDWOSB, HUBZone, SDVOSB | `SET_ASIDE_INELIGIBLE` |
 | **Deadline** | Real deadline (verified on cover page + addenda) is < 14 days — too tight to prepare | `DEADLINE_TIGHT` |
 | **Incumbent lock** | Re-compete clearly wired to the incumbent / their product | `INCUMBENT_LOCK` |
@@ -58,7 +59,7 @@ Two limits that keep the human step mandatory:
 
 **Verdict logic:**
 - **NO_BID** — any hard gate fails. Record the code + a verbatim evidence quote.
-- **CONDITIONAL** — clears all gates *except* one that a partner can satisfy (e.g., Que holds the experience/cert). Record what unblocks it.
+- **CONDITIONAL** — the **core deliverable is Colaberry's** (software / AI / data) and a partner's credential clears exactly one **eligibility** gate (experience / cert / license / set-aside). Record what unblocks it. **A partner clears eligibility gates, never FIT gates.** If the actual work is the partner's wheelhouse (e.g. Que and property management) and Colaberry would only bolt on a dashboard, that is **not a Colaberry bid → NO_BID** with the fit gate's code, not conditional. This is the narrowed Que rule (it removed the Baltimore property-management RFP). Enforced deterministically by `validateTeamingConditional()` — a conditional whose `unblocked_by` claims teaming on a `DOMAIN_MISMATCH` / `PRODUCT_REQUIRED` / `SCALE_WALL` / `PHYSICAL_INSTALL` gate is forced to no_bid.
 - **BID** — clears every gate; Colaberry can deliver and win. Record the lane (services / SBIR / co-op).
 
 ### Stage 4 — Record the verdict in OP
@@ -76,6 +77,19 @@ Write the result to `opportunities.ai_analysis.vetVerdict`:
 }
 ```
 Once written, the verdict label renders on the opportunity card (app) and on each digest row, so the daily email shows **why** a high-scoring row is dead — not just its score.
+
+### Cert posture — a cert we're *acquiring* is a watchlist, not a graveyard
+A `CERT_WALL` is only permanent if we will never hold the cert. Colaberry is **acquiring SOC 2** (the gov-bid experiment confirmed it unblocks the most in-lane software pipeline), so a solicitation whose ONLY blocker is SOC 2 is winnable the day the report is issued — it must not be buried with the no-bids.
+
+`certPosture.js` encodes the policy and `applyCertPosture()` runs as the LAST, deterministic step on every verdict (after the AI passes — posture is policy, not a model guess):
+
+| Cert posture | Effect on a sole-blocker `CERT_WALL` no_bid |
+|---|---|
+| **acquiring** (SOC 2 today) | → `conditional` **WATCHLIST** row; `unblocked_by` names the in-progress cert. Surfaces in the digest (amber ⚠️) with its close date. |
+| **held** | → `needs_review` ("cert now held — re-vet remaining gates"). |
+| **not_pursuing** (TX-RAMP, StateRAMP, FedRAMP, CJIS, FIPS, HECVAT, USRA today) | → stays `no_bid`. A wall naming *any* not-pursued cert (e.g. "TX-RAMP + SOC 2") stays a no-bid. |
+
+Only a **confirmed** `no_bid` is rescued — a tentative `needs_review`/auto-flag is never promoted. A wall that names no specific cert is left in place (unattributable). Flip a cert with `CERT_POSTURE_HELD="SOC 2"` (or `CERT_POSTURE_ACQUIRING`) the day it lands — no code change — and the next daily disqualification backfill propagates the new posture to already-stored known verdicts (document deep-vets are never clobbered).
 
 ---
 

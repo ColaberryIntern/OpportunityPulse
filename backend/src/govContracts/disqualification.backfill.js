@@ -8,6 +8,7 @@ const { Op } = require('sequelize');
 const { Opportunity, BonfireOpportunity } = require('../models');
 const { verdictFor } = require('./disqualification.service');
 const logger = require('../logging/logger');
+const { GOV_BID_SOURCES } = require('../config/constants');
 
 // The only verdicts we must NOT re-derive are the document deep-vets — they come from
 // reading the actual documents and verdictFor cannot reproduce them. Everything else
@@ -52,7 +53,7 @@ async function backfillDisqualification({ limit = 6000 } = {}) {
   const opps = await Opportunity.findAll({
     where: {
       type: 'gov_contract',
-      source: { [Op.in]: ['sam_gov', 'sbir_gov'] },
+      source: { [Op.in]: GOV_BID_SOURCES },
       status: 'active',
     },
     limit,

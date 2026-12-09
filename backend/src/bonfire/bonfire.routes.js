@@ -113,6 +113,21 @@ router.post(
   controller.cancelPursuit,
 );
 
+// Gov pursuit bridge: pursue a SAM.gov / SBIR / state-portal bid (an
+// opportunities row id, not a bonfire_opportunities UUID). Creates or reuses
+// its pursuit row, so every step below then works on the returned
+// bonfire_opportunity_id. Idempotent.
+router.get(
+  '/gov-bids/:opportunityId/pursuit',
+  verifyToken,
+  controller.getGovPursuit,
+);
+router.post(
+  '/gov-bids/:opportunityId/pursue',
+  verifyToken, checkPermissions(ROLES.ADMIN),
+  controller.pursueGovOpportunity,
+);
+
 // v0.8 — manual RFP attachment upload (Cloudflare bypass: human downloads
 // from the portal, drops files here). Multi-file, multipart.
 router.post(

@@ -77,6 +77,10 @@ async function syncBonfireToOpportunities({ since } = {}) {
 
   const rows = await BonfireOpportunity.findAll({
     where: {
+      // Bonfire rows only. A promoted gov bid (source sam_gov, sc_scbo...)
+      // already has its own opportunities row; copying it back as type
+      // 'bonfire' would list the same bid twice.
+      source: 'bonfire',
       // Only enriched rows — that's where the AI scoring is filled in.
       enrichedAt: { [Op.ne]: null },
       // Only rows updated/scraped recently — covers fresh scrapes + re-enriches.

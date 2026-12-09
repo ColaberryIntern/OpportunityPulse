@@ -137,6 +137,17 @@ const svc = require('../../src/govContracts/govOpportunityV2.service');
 beforeEach(() => { global.__ROWS__ = ROWS; });
 
 // ---------------------------------------------------------------- mapper
+describe('mapper - publisher portal follows the row source', () => {
+  it('reports bonfire for legacy rows and the real portal for promoted gov bids', () => {
+    const legacy = toGovOpportunityV1(rowVerified(), {}).envelope;
+    const promoted = toGovOpportunityV1(rowVerified({ source: 'sc_scbo', externalId: 'gov:sc_scbo:x|1' }), {}).envelope;
+    assertValid(promoted, 'promoted state bid');
+    const portalOf = (env) => JSON.stringify(env).match(/"portal":"([^"]+)"/)[1];
+    expect(portalOf(legacy)).toBe('bonfire');
+    expect(portalOf(promoted)).toBe('sc_scbo');
+  });
+});
+
 describe('mapper — payloads validate against the PINNED schema', () => {
   it.each([
     ['verified', rowVerified()],

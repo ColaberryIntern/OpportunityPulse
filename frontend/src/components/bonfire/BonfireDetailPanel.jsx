@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import BonfireSignalBadges from './BonfireSignalBadges';
 import BonfireReadinessPanel from './BonfireReadinessPanel';
 import BonfireAttachmentsPanel from './BonfireAttachmentsPanel';
+import { portalLabel } from '../../services/govPursuitService';
 import { downloadSubmissionPackage } from '../../services/bonfireAttachmentsService';
 
 function fmtUSD(cents) {
@@ -90,7 +91,7 @@ function BonfireDetailPanel({ row, isAdmin, onClose, onEnrich, onStrategy, busy 
         {isAdmin && <BonfireReadinessPanel opportunityId={row.id} onStateChange={setReadinessState} />}
 
         {/* v0.4 RFP Attachments: scraper-fed file locker per opp */}
-        <BonfireAttachmentsPanel opportunityId={row.id} isAdmin={isAdmin} />
+        <BonfireAttachmentsPanel opportunityId={row.id} isAdmin={isAdmin} source={row.source} />
 
         {/* v0.5 (Phase 4) — Submission Package: one-click ZIP of vault + attachments + manifest.
             v0.8 — only visible once the bid reaches the tailored state. Otherwise the readiness
@@ -109,7 +110,7 @@ function BonfireDetailPanel({ row, isAdmin, onClose, onEnrich, onStrategy, busy 
                 disabled={packaging}
                 onClick={handleGeneratePackage}
                 className="text-xs px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50 whitespace-nowrap"
-                title="Build a single ZIP for upload to the Bonfire portal"
+                title={`Build a single ZIP for upload to ${portalLabel(row.source || 'bonfire')}`}
               >
                 {packaging ? '⏳ Assembling…' : '📦 Generate Package'}
               </button>

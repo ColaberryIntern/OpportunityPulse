@@ -60,7 +60,8 @@ function winnabilityBonus(setAside, title) {
 // Accepts a row-ish object: { value, sourceData|source_data, expiresAt|expires_at }.
 function scoreSamWithBonfire(opp = {}) {
   const sd = opp.sourceData || opp.source_data || {};
-  const category = naicsToCategory(sd.naicsCode);
+  // State/local rows publish no NAICS; use the service-catalog inference.
+  const category = naicsToCategory(sd.naicsCode || (sd.serviceMatch && sd.serviceMatch.inferredNaics));
   const valueUsd = Number(opp.value) || 0;
   const estimatedValueCents = Math.round(valueUsd * 100);
 
