@@ -7,7 +7,7 @@
 // Env knobs (defaults are fine for prod):
 //   OIED_TEST_BASE_URL          (default http://95.216.199.47:8091)
 //   OIED_TEST_ADMIN_EMAIL       (default admin@opportunitypulse.com)
-//   OIED_TEST_ADMIN_PASSWORD    (required if not in .env)
+//   OP_ADMIN_PASSWORD           (required; OIED_TEST_ADMIN_PASSWORD also accepted)
 //   WALKTHROUGH_DIRECT_OPP_ID   (default 16645)
 //   WALKTHROUGH_PARTNER_OPP_ID  (default 13283)
 //   WALKTHROUGH_GROUNDING_OPP_ID (default 11048)
@@ -20,10 +20,12 @@ require('dotenv').config({
 });
 
 const BASE_URL = process.env.OIED_TEST_BASE_URL || 'http://95.216.199.47:8091';
-const ADMIN_EMAIL = process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
-const ADMIN_PASSWORD = process.env.OIED_TEST_ADMIN_PASSWORD
-  || process.env.ADMIN_DEFAULT_PASSWORD
-  || '3yhEcVki3Vp4emDuuXWk';
+const ADMIN_EMAIL = process.env.OP_ADMIN_EMAIL || process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
+const ADMIN_PASSWORD = process.env.OP_ADMIN_PASSWORD || process.env.OIED_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PASSWORD) {
+  console.error('Set OP_ADMIN_PASSWORD (the OP admin password) in the environment before running this script.');
+  process.exit(1);
+}
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const OUT_DIR = path.join(REPO_ROOT, 'docs', 'oied-walkthrough-assets');

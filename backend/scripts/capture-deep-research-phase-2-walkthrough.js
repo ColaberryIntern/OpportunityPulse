@@ -15,9 +15,12 @@ const fs = require('fs');
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 
 const BASE_URL = process.env.OIED_TEST_BASE_URL || 'http://95.216.199.47';
-const ADMIN_EMAIL = process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
-const ADMIN_PASSWORD = process.env.OIED_TEST_ADMIN_PASSWORD
-  || process.env.ADMIN_DEFAULT_PASSWORD || '3yhEcVki3Vp4emDuuXWk';
+const ADMIN_EMAIL = process.env.OP_ADMIN_EMAIL || process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
+const ADMIN_PASSWORD = process.env.OP_ADMIN_PASSWORD || process.env.OIED_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PASSWORD) {
+  console.error('Set OP_ADMIN_PASSWORD (the OP admin password) in the environment before running this script.');
+  process.exit(1);
+}
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const OUT_DIR = path.join(REPO_ROOT, 'docs', 'deep-research-assets');
 const SAMPLE_TERM = 'AI agents for government operations [sample]';

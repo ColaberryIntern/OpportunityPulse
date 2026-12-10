@@ -8,6 +8,14 @@ This file was created mid-stream on 2026-05-05; entries before that date are int
 
 ---
 
+## Admin password removed from the capture scripts (it was rotated in production first)
+
+- [x] Remove the dead OP admin password from all 27 `backend/scripts/capture-*.js` files; scripts now read `OP_ADMIN_PASSWORD` from the environment and stop with a clear message when it is missing.
+  - Date: 2026-12-10
+  - What changed: The 27 screenshot/walkthrough scripts carried the admin password as a fallback literal (`OIED_TEST_ADMIN_PASSWORD || ADMIN_DEFAULT_PASSWORD || '<literal>'`) since 2026-05-06 in this PUBLIC repo. Each now reads `OP_ADMIN_PASSWORD` (with `OIED_TEST_ADMIN_PASSWORD` still accepted) and exits 1 if neither is set; `OP_ADMIN_EMAIL` is accepted ahead of `OIED_TEST_ADMIN_EMAIL`. The `ADMIN_DEFAULT_PASSWORD` fallback is gone from the scripts, because that variable is the seeder's fresh-database default, not the live password. New guard test `tests/unit/noHardcodedScriptPasswords.test.js` fails on any `process.env.*PASSWORD|SECRET|TOKEN* || '<literal>'` in `backend/scripts` (single-line and multi-line forms). CI's existing secret grep only covers `backend/src`, which is why these were never caught.
+  - Verification: The password was rotated in production on 2026-12-10 BEFORE this PR, through OP's own `PUT /api/v1/auth/change-password` (new password logs in 200, the old one is refused 401), so every literal removed here was already dead. Fingerprint scan of every tracked file: 0 files still contain it (was 27). `node --check` passes on all 27 scripts. New test 5/5; mutation check: restoring the old scripts makes it fail. `jest tests/unit` 534 pass, plus the 8 known Windows-only `releaseVerify` failures that pass on Linux CI. ESLint 0 errors.
+  - Notes: History is NOT rewritten; the value stays in old commits, which is why rotation (not this PR) is the fix. Still outside this PR: production `.env.prod` (untracked, on the server) holds the old value as `ADMIN_DEFAULT_PASSWORD`; it only seeds an empty database, so it opens nothing, and changing it is a server change for the owner to approve. The tracked templates (`deploy/.env.prod.example`, `backend/.env.example`) never contained it. Separate finding, not fixed here: the app's login audit lines (`logAuditEvent`) stopped appearing in `logs/combined.log` after 2026-11-10 and are absent from container stdout. Running these scripts now needs `OP_ADMIN_PASSWORD` set by the operator.
+
 ## State/local bid sources + gov pursuit bridge: any open gov bid can now be pursued like a Bonfire bid
 
 - [x] Recover the laptop-only South Carolina / Georgia source work into the repo, and let SAM.gov, SBIR and state-portal bids enter the Bonfire pursuit flow (pursue, RFP upload, deep vet, readiness, submission package). Repository-only; not deployed.
