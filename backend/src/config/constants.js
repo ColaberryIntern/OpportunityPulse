@@ -54,6 +54,13 @@ const OPPORTUNITY_TYPES = {
   RESEARCH: 'research',
 };
 
+// Sources whose gov_contract rows are OPEN SOLICITATIONS someone can bid on.
+// Scoring, disqualification and the digest's "Top Gov Contracts" all read this
+// one list, so adding a portal adapter means adding its name here once.
+// usa_spending is deliberately absent: those rows are past awards, not bids.
+const STATE_LOCAL_BID_SOURCES = ['ga_gpr', 'sc_sceis', 'sc_scbo'];
+const GOV_BID_SOURCES = ['sam_gov', 'sbir_gov', ...STATE_LOCAL_BID_SOURCES];
+
 const FREELANCE_ACTION_TYPES = {
   PROPOSAL: 'PROPOSAL',
   ARCHITECTURE: 'ARCHITECTURE',
@@ -229,4 +236,6 @@ module.exports = {
   ACTION_STATUSES,
   FREELANCE_ACTION_TYPES,
   FREELANCE_SCORING_WEIGHTS,
+  STATE_LOCAL_BID_SOURCES,
+  GOV_BID_SOURCES,
 };

@@ -191,7 +191,7 @@ export default function BonfireSubmissionReadinessPage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div className="lg:col-span-2 space-y-5">
             <BonfireReadinessPanel opportunityId={id} onStateChange={setReadinessState} />
-            <BonfireAttachmentsPanel opportunityId={id} isAdmin={isAdmin} />
+            <BonfireAttachmentsPanel opportunityId={id} isAdmin={isAdmin} source={opp?.source} />
           </div>
           <aside className="lg:col-span-1">
             <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4 sticky top-4">

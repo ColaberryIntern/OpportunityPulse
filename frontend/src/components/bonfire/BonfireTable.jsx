@@ -1,5 +1,6 @@
 import React from 'react';
 import BonfireSignalBadges from './BonfireSignalBadges';
+import { portalLabel } from '../../services/govPursuitService';
 
 function fmtUSD(cents) {
   if (cents == null) return '—';
@@ -192,9 +193,9 @@ function BonfireTable({ rows, isAdmin, onSelect, onEnrich, onStrategy, readiness
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline font-medium"
-                            title="Open original RFP on Bonfire"
+                            title={`Open original RFP on ${portalLabel(r.source || 'bonfire')}`}
                           >
-                            Bonfire ↗
+                            {portalLabel(r.source || 'bonfire')} ↗
                           </a>
                         </>
                       )}

@@ -239,9 +239,23 @@ function scoreGovContract({ title, description, value, source_data } = {}) {
   const setAside = sd.typeOfSetAside || sd.set_aside || sd.setAside || null;
   const agency = sd.fullParentPathName || sd.agency || sd.organizationName || null;
 
+  // State/local portal rows carry a service-catalog match (written by the
+  // adapter, see serviceCatalogMatch.service.js). Those portals publish no
+  // NAICS and buyers there write "IT staff augmentation", not "machine
+  // learning", so the AI vocabulary alone scored them near zero. Alignment is
+  // the better of the two signals; NAICS falls back to the code inferred from
+  // the best-matching service ONLY when the buyer published none. SAM.gov rows
+  // have no serviceMatch, so their scores are unchanged.
+  const serviceMatch = sd.serviceMatch && typeof sd.serviceMatch === 'object' ? sd.serviceMatch : null;
+  const naicsInferred = !naics && Boolean(serviceMatch && serviceMatch.inferredNaics);
+  const effectiveNaics = naics || (naicsInferred ? serviceMatch.inferredNaics : null);
+
   const sub = {
-    ai_alignment: scoreAiAlignment(title, description),
-    naics: scoreNaics(naics),
+    ai_alignment: Math.max(
+      scoreAiAlignment(title, description),
+      serviceMatch ? Math.min(100, Number(serviceMatch.score) || 0) : 0,
+    ),
+    naics: scoreNaics(effectiveNaics),
     agency_maturity: scoreAgencyMaturity(agency),
     set_aside: scoreSetAside(setAside),
     value_fit: scoreValueFit(value),
@@ -258,7 +272,16 @@ function scoreGovContract({ title, description, value, source_data } = {}) {
   const signals = deriveSignals(sub, { set_aside: setAside });
   const recommended_action = recommendAction(fit_score, sub);
 
-  return { fit_score, sub_scores: sub, signals, recommended_action };
+  return {
+    fit_score,
+    sub_scores: sub,
+    signals,
+    recommended_action,
+    naics_inferred: naicsInferred,
+    matched_services: serviceMatch && Array.isArray(serviceMatch.services)
+      ? serviceMatch.services.slice(0, 3).map((x) => x.name)
+      : [],
+  };
 }
 
 module.exports = {

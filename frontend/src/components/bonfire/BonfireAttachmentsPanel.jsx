@@ -9,6 +9,7 @@
 // EEO / prevailing-wage / etc. requirements with quoted evidence.
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { portalLabel } from '../../services/govPursuitService';
 import {
   listAttachments, fetchAttachments, downloadAttachment,
 } from '../../services/bonfireAttachmentsService';
@@ -38,7 +39,10 @@ function fmtRel(iso) {
   return `${Math.round(ms / 86_400_000)}d ago`;
 }
 
-export default function BonfireAttachmentsPanel({ opportunityId, isAdmin }) {
+export default function BonfireAttachmentsPanel({ opportunityId, isAdmin, source = 'bonfire' }) {
+  // Auto-fetch logs in to Bonfire, so it only exists for Bonfire bids. A
+  // promoted SAM.gov / state-portal bid gets its RFP by manual upload.
+  const canAutoFetch = isAdmin && (!source || source === 'bonfire');
   const [data, setData] = useState({
     attachments: [], count: 0, attachments_fetched_at: null, last_attachment_fetch: null,
   });
@@ -101,7 +105,7 @@ export default function BonfireAttachmentsPanel({ opportunityId, isAdmin }) {
           <span className="text-sm text-gray-500 dark:text-gray-400">
             {data.count} file{data.count === 1 ? '' : 's'}
           </span>
-          {isAdmin && (
+          {canAutoFetch && (
             <button
               type="button"
               disabled={fetching}
@@ -146,7 +150,9 @@ export default function BonfireAttachmentsPanel({ opportunityId, isAdmin }) {
             {!data.last_attachment_fetch && (
               <>
                 No RFP attachments fetched yet.
-                {isAdmin
+                {isAdmin && !canAutoFetch
+                  ? <> Download the RFP from {portalLabel(source)} and upload it here.</>
+                  : isAdmin
                   ? <> Click <strong>⏬ Fetch from Bonfire</strong> to try downloading the Documents tab. <span className="text-gray-400">(Cloudflare blocks ~80% of agency portals — don't be surprised if it returns 0.)</span></>
                   : <> Ask an admin to fetch them.</>}
               </>

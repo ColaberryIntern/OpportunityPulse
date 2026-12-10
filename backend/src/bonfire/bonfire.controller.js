@@ -10,6 +10,7 @@ const manualUpload = require('./bonfireManualUpload.service');
 const documentDeepVet = require('./documentDeepVet.service');
 const attachmentClassifier = require('./attachmentClassifier.service');
 const portalScreenshot = require('./portalScreenshotExtractor.service');
+const govBridge = require('./govPursuitBridge.service');
 const { BonfireOpportunity } = require('../models');
 const fs = require('fs');
 const { redactForRole, redactListForRole } = require('./bonfire.util');
@@ -234,6 +235,7 @@ async function fetchAttachments(req, res) {
   } catch (e) {
     if (e.code === 'NOT_FOUND') return errorResponse(res, e.message, 404);
     if (e.code === 'NO_SOURCE_URL') return errorResponse(res, e.message, 400);
+    if (e.code === 'NOT_BONFIRE') return errorResponse(res, e.message, 422);
     logger.error('Bonfire attachments fetch failed', { id: req.params.id, error: e.message });
     return errorResponse(res, 'Attachment fetch failed: ' + e.message, 500);
   }
@@ -456,6 +458,37 @@ async function deepVet(req, res) {
   }
 }
 
+// Gov pursuit bridge: promote a SAM.gov / SBIR / state-portal bid from the
+// opportunities table into the pursuit flow (see govPursuitBridge.service.js).
+const BRIDGE_STATUS = { INVALID_ID: 400, NOT_FOUND: 404, NOT_ELIGIBLE: 422, ILLEGAL_TRANSITION: 409 };
+
+async function pursueGovOpportunity(req, res) {
+  try {
+    const out = await govBridge.pursueGovOpportunity(req.params.opportunityId, {
+      userId: req.user?.id || null,
+    });
+    return successResponse(res, out, out.transitioned ? 'Bid pursued' : 'Already pursuing');
+  } catch (e) {
+    if (BRIDGE_STATUS[e.code]) return errorResponse(res, e.message, BRIDGE_STATUS[e.code]);
+    logger.error('Gov bid pursue failed', {
+      opportunityId: req.params.opportunityId, error_class: e.name, error: e.message,
+    });
+    return errorResponse(res, 'Pursue failed', 500);
+  }
+}
+
+async function getGovPursuit(req, res) {
+  try {
+    return successResponse(res, await govBridge.getGovPursuit(req.params.opportunityId));
+  } catch (e) {
+    if (BRIDGE_STATUS[e.code]) return errorResponse(res, e.message, BRIDGE_STATUS[e.code]);
+    logger.error('Gov bid pursuit lookup failed', {
+      opportunityId: req.params.opportunityId, error_class: e.name, error: e.message,
+    });
+    return errorResponse(res, 'Pursuit lookup failed', 500);
+  }
+}
+
 module.exports = {
   getFlag,
   listOpportunities,
@@ -476,6 +509,8 @@ module.exports = {
   // v0.8
   getPursuitStatus,
   pursueBid,
+  pursueGovOpportunity,
+  getGovPursuit,
   cancelPursuit,
   uploadAttachments,
   deepVet,

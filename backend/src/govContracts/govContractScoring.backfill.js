@@ -15,6 +15,7 @@ const { Opportunity } = require('../models');
 const { scoreGovContract } = require('./govContractScoring.service');
 const { scoreSamWithBonfire } = require('./bonfireScoreSamGov.service');
 const logger = require('../logging/logger');
+const { GOV_BID_SOURCES } = require('../config/constants');
 
 // Skip seed/test rows (id < 100) — they have suspiciously perfect titles
 // that pollute the rankings. Real SAM.gov ingest starts at high IDs.
@@ -32,8 +33,8 @@ function inputHash(opp) {
 
 async function backfillGovContractFit({ source, sources, limit = 5000 } = {}) {
   const startTime = Date.now();
-  // Score federal solicitations from SAM.gov AND SBIR.gov on the same engine.
-  const srcList = sources || (source ? [source] : ['sam_gov', 'sbir_gov']);
+  // Score every open-solicitation source (federal + state/local) on one engine.
+  const srcList = sources || (source ? [source] : GOV_BID_SOURCES);
   const rows = await Opportunity.findAll({
     where: {
       type: 'gov_contract',

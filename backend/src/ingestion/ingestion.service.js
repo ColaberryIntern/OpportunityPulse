@@ -15,6 +15,9 @@ const HimalayasAdapter = require('./adapters/himalayas.adapter');
 const JobicyAdapter = require('./adapters/jobicy.adapter');
 const GrantsGovAdapter = require('./adapters/grantsGov.adapter');
 const SbirAdapter = require('./adapters/sbir.adapter');
+const GaGprAdapter = require('./adapters/gaGpr.adapter');
+const ScSceisAdapter = require('./adapters/scSceis.adapter');
+const ScScboAdapter = require('./adapters/scScbo.adapter');
 const UsaJobsAdapter = require('./adapters/usaJobs.adapter');
 const AdzunaAdapter = require('./adapters/adzuna.adapter');
 const FundingNewsAdapter = require('./adapters/fundingNews.adapter');
@@ -72,6 +75,12 @@ function getAdapter(dataSource) {
       return new GrantsGovAdapter(dataSource);
     case 'sbir_gov':
       return new SbirAdapter(dataSource);
+    case 'ga_gpr':
+      return new GaGprAdapter(dataSource);
+    case 'sc_sceis':
+      return new ScSceisAdapter(dataSource);
+    case 'sc_scbo':
+      return new ScScboAdapter(dataSource);
     case 'usajobs':
       return new UsaJobsAdapter(dataSource);
     case 'adzuna':

@@ -150,6 +150,21 @@ module.exports = (sequelize) => {
       allowNull: true,
       field: 'vet_verdict',
     },
+    // Which portal the row came from. 'bonfire' for scraped/uploaded Bonfire
+    // rows; a GOV_BID_SOURCES name (sam_gov, sc_scbo...) for a gov bid promoted
+    // into the pursuit flow by govPursuitBridge.service.js.
+    source: {
+      type: DataTypes.STRING(30),
+      allowNull: false,
+      defaultValue: 'bonfire',
+      field: 'source',
+    },
+    // opportunities.id a promoted gov bid came from (NULL for Bonfire rows).
+    originOpportunityId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      field: 'origin_opportunity_id',
+    },
     // ---- Phase 2 deadline evidence -------------------------------------
     // EFFECTIVE (published) — written only together, only on verification.
     // closeDateVerifiedAt NULL means UNVERIFIED, including every legacy row.

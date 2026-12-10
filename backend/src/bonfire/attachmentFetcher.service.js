@@ -26,6 +26,7 @@ const logger = require('../logging/logger');
 const {
   BonfireOpportunity, OpportunityAttachment, sequelize,
 } = require('../models');
+const { isBonfireRow, sourceOf, portalLabel } = require('./portalSource');
 const { Op } = require('sequelize');
 
 const STORAGE_ROOT = process.env.DOCUMENT_STORAGE_ROOT
@@ -155,6 +156,14 @@ async function fetchOneBonfireOpp({ bonfireOpportunityId, headless } = {}) {
   if (!opp) {
     const err = new Error('Bonfire opportunity not found');
     err.code = 'NOT_FOUND';
+    throw err;
+  }
+  if (!isBonfireRow(opp)) {
+    // Promoted SAM.gov / state-portal bid: the fetcher logs in to Bonfire and
+    // parses Bonfire's Documents tab, so it cannot work here. The human
+    // downloads the RFP from the portal and uploads it instead.
+    const err = new Error(`Automatic attachment fetch only works for Bonfire bids; download the RFP from ${portalLabel(sourceOf(opp))} and upload it`);
+    err.code = 'NOT_BONFIRE';
     throw err;
   }
   const detailUrl = opp.sourceUrl;

@@ -23,6 +23,7 @@ const {
 const aiToolService = require('../aiTools/aiTool.service');
 const { isIngestionPaused } = require('../ingestion/ingestionPause');
 const logger = require('../logging/logger');
+const { GOV_BID_SOURCES } = require('../config/constants');
 
 const TOP = {
   bonfire: 10,
@@ -112,7 +113,8 @@ async function topByType(type, limit) {
 // Top N gov contracts to BID on — uses the new fit_score persisted at
 // ai_analysis.govFit.fit_score by the gov contract scoring service. Hard
 // filters:
-//  - source = 'sam_gov' ONLY. The usa_spending mirror is historical
+//  - source in GOV_BID_SOURCES (SAM.gov, SBIR, state/local portals). The
+//    usa_spending mirror is historical
 //    AWARDS (already won by other companies); they have no place in a
 //    "to bid on" list.
 //  - id >= 100. Excludes the seed/test data (low IDs with suspiciously
@@ -141,7 +143,7 @@ async function topGovContracts(limit) {
   const rows = await Opportunity.findAll({
     where: {
       type: 'gov_contract',
-      source: { [Op.in]: ['sam_gov', 'sbir_gov'] },
+      source: { [Op.in]: GOV_BID_SOURCES },
       status: 'active',
       id: { [Op.gte]: 100 },
       [Op.and]: [

@@ -89,6 +89,19 @@ describe('submissionPackage.buildReadme', () => {
   });
 });
 
+describe('submissionPackage.buildReadme portal wording', () => {
+  const base = { vault: [], attachments: [], readinessOut: { percent: 0, checklist: [] }, generatedAt: new Date() };
+  it('names Bonfire for a Bonfire row (legacy rows have no source)', () => {
+    const out = svc.buildReadme({ ...base, opp: sampleOpp });
+    expect(out).toMatch(/before submitting on Bonfire\./);
+  });
+  it('names the real portal for a promoted state bid', () => {
+    const out = svc.buildReadme({ ...base, opp: { ...sampleOpp, source: 'sc_sceis' } });
+    expect(out).toMatch(/before submitting on South Carolina SCEIS\./);
+    expect(out).not.toMatch(/Bonfire/);
+  });
+});
+
 describe('submissionPackage.buildManifest', () => {
   it('returns a structured manifest with schema_version + readiness summary', () => {
     const out = svc.buildManifest({
