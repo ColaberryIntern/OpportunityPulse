@@ -6,9 +6,12 @@ const fs = require('fs');
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 
 const BASE_URL = process.env.OIED_TEST_BASE_URL || 'http://95.216.199.47';
-const ADMIN_EMAIL = process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
-const ADMIN_PASSWORD = process.env.OIED_TEST_ADMIN_PASSWORD
-  || process.env.ADMIN_DEFAULT_PASSWORD || '3yhEcVki3Vp4emDuuXWk';
+const ADMIN_EMAIL = process.env.OP_ADMIN_EMAIL || process.env.OIED_TEST_ADMIN_EMAIL || 'admin@opportunitypulse.com';
+const ADMIN_PASSWORD = process.env.OP_ADMIN_PASSWORD || process.env.OIED_TEST_ADMIN_PASSWORD;
+if (!ADMIN_PASSWORD) {
+  console.error('Set OP_ADMIN_PASSWORD (the OP admin password) in the environment before running this script.');
+  process.exit(1);
+}
 const AGENCY_VALUE = process.env.PHASE7_5_AGENCY_VALUE
   || 'Dallas Area Rapid Transit (dart)';
 const RUN_ID = process.env.PHASE7_5_RESEARCH_RUN_ID || '1';
