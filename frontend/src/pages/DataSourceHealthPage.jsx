@@ -15,7 +15,8 @@ const STATUS_META = {
   stale:      { label: 'Stale',      badge: 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200', dot: 'bg-orange-500', order: 1 },
   zero_yield: { label: 'Zero yield', badge: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-200', dot: 'bg-yellow-500', order: 2 },
   healthy:    { label: 'Healthy',    badge: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200', dot: 'bg-green-500',  order: 3 },
-  disabled:   { label: 'Disabled',   badge: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400',         dot: 'bg-gray-400',   order: 4 },
+  paused:     { label: 'Paused',     badge: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300',         dot: 'bg-gray-500',   order: 4 },
+  disabled:   { label: 'Disabled',   badge: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400',         dot: 'bg-gray-400',   order: 5 },
 };
 
 function fmtRelative(iso) {
@@ -147,6 +148,7 @@ function SummaryHeader({ summary, ingestionCron, nextRunAt, onRefresh, refreshin
     { key: 'stale',      label: 'Stale' },
     { key: 'zero_yield', label: 'Zero yield' },
     { key: 'healthy',    label: 'Healthy' },
+    { key: 'paused',     label: 'Paused' },
     { key: 'disabled',   label: 'Disabled' },
   ];
   return (
@@ -216,6 +218,9 @@ function SourceRow({ row, onRunNow, runState }) {
           )}
           {row.schedule && <span> · {row.schedule}</span>}
         </div>
+        {row.paused_reason && (
+          <div className="mt-1 text-xs text-gray-600 dark:text-gray-300">Paused: {row.paused_reason}</div>
+        )}
         {row.last_run_error && (
           <div className="mt-1">
             <button

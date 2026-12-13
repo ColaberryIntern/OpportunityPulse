@@ -1,6 +1,6 @@
 const { DataSource, IngestionLog } = require('../models');
-const { INGESTION_STATUS } = require('../config/constants');
 const logger = require('../logging/logger');
+const { classifySource } = require('./pausedSources');
 const { sendEmail } = require('../utils/email');
 
 /**
@@ -102,9 +102,9 @@ async function checkSourceHealth({
       limit: threshold,
     });
 
-    const streak =
-      logs.length === threshold && logs.every((l) => l.status === INGESTION_STATUS.FAILED);
-    if (!streak) continue;
+    // Paused sources are excluded by the query above; classifySource is the shared
+    // definition the digest uses too (see ingestion/pausedSources.js).
+    if (classifySource(source, logs, threshold) !== 'failing') continue;
 
     const newest = logs[0];
     const metadata = newest.metadata || {};

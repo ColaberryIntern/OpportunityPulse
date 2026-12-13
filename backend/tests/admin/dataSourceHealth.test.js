@@ -34,6 +34,15 @@ describe('dataSourceHealth.deriveStatus', () => {
     expect(ctrl.deriveStatus(disabled, [log()])).toBe('disabled');
   });
 
+  test('disabled with a recorded reason -> paused (sbir_gov, 2026-12-13)', () => {
+    const paused = { enabled: false, config: { pausedReason: 'sbir.gov API returns HTTP 403 to every request since 2026-08-14' } };
+    expect(ctrl.deriveStatus(paused, [log({ status: 'failed' })])).toBe('paused');
+  });
+
+  test('disabled with no reason stays disabled', () => {
+    expect(ctrl.deriveStatus({ enabled: false, config: {} }, [])).toBe('disabled');
+  });
+
   it('stale: when no logs exist for an enabled source', () => {
     expect(ctrl.deriveStatus(enabled, [])).toBe('stale');
   });
@@ -77,6 +86,29 @@ describe('dataSourceHealth.deriveStatus', () => {
       log({ recordsCreated: 5 }),
     ];
     expect(ctrl.deriveStatus(enabled, logs)).toBe('healthy');
+  });
+});
+
+describe('dataSourceHealth row status fields', () => {
+  const REASON = 'sbir.gov API returns HTTP 403 to every request since 2026-08-14';
+  const failed = { status: 'failed', startedAt: new Date().toISOString(), errors: [] };
+
+  test('sbir_gov after the pause migration: status paused, with the 403 reason', () => {
+    const sbir = { name: 'sbir_gov', enabled: false, config: { pausedReason: REASON, rows: 100 } };
+    expect(ctrl.statusFields(sbir, [failed, failed, failed])).toEqual({ status: 'paused', paused_reason: REASON });
+  });
+
+  test('disabled without a reason: no paused_reason', () => {
+    expect(ctrl.statusFields({ enabled: false, config: {} }, [])).toEqual({ status: 'disabled', paused_reason: null });
+  });
+
+  test('an enabled source never reports a paused_reason, even if config carries one', () => {
+    expect(ctrl.statusFields({ enabled: true, config: { pausedReason: 'stale' } }, [failed]).paused_reason).toBeNull();
+  });
+
+  test('summary counts paused separately from disabled', () => {
+    expect(ctrl.summarize([{ status: 'paused' }, { status: 'disabled' }, { status: 'failing' }]))
+      .toEqual({ healthy: 0, stale: 0, zero_yield: 0, failing: 1, paused: 1, disabled: 1 });
   });
 });
 

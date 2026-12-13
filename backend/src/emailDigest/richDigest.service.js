@@ -22,6 +22,7 @@ const {
 } = require('../models');
 const aiToolService = require('../aiTools/aiTool.service');
 const { isIngestionPaused } = require('../ingestion/ingestionPause');
+const { listPausedSources, describePausedSources } = require('../ingestion/pausedSources');
 const logger = require('../logging/logger');
 const { GOV_BID_SOURCES } = require('../config/constants');
 
@@ -351,6 +352,10 @@ function buildSummaryParagraph(data) {
     parts.push(`${bonfireReady} Bonfire bid${bonfireReady === 1 ? '' : 's'} flagged ready to pursue (≥${BONFIRE_DIGEST_MIN_CLOSE_DAYS} days to close).`);
   }
 
+  // A deliberately paused source is a known gap, not an outage: say so, with the reason.
+  const pausedLine = describePausedSources(data.pausedSources);
+  if (pausedLine) parts.push(pausedLine);
+
   return parts.join(' ');
 }
 
@@ -370,6 +375,7 @@ async function assembleRichDigest() {
     aiTools,
     deepResearchReports,
     todayCounts,
+    pausedSources,
   ] = await Promise.all([
     safe('bonfire',        () => topBonfire(TOP.bonfire), []),
     safe('strategic',      () => topStrategicCluster(TOP.strategicCluster), []),
@@ -383,6 +389,7 @@ async function assembleRichDigest() {
     safe('ai_tools',       () => topAiTools(TOP.aiTools), []),
     safe('deep_research',  () => topDeepResearchReports(TOP.deepResearch), []),
     safe('today_counts',   () => todayCountsByType(), { byType: {}, total: 0, since: new Date() }),
+    safe('paused_sources', () => listPausedSources(), []),
   ]);
 
   const envelope = {
@@ -398,6 +405,7 @@ async function assembleRichDigest() {
     aiTools,
     deepResearchReports,
     todayCounts,
+    pausedSources: pausedSources.map((s) => ({ name: s.name, config: { pausedReason: s.config.pausedReason } })),
     generatedAt: new Date(),
     bonfireMinCloseDays: BONFIRE_DIGEST_MIN_CLOSE_DAYS,
     // Read once and carried as data so the template stays pure (no env reads in

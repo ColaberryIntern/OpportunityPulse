@@ -77,6 +77,38 @@ Recovery uses **that ID**, never a tag: `backend:latest` moves when the candidat
 
 So "schema and data untouched" applies **only where the migration did not commit**. After a successful migration the additive schema is permanent until deliberately reversed, and reversing it is its own authorized action requiring the three evidence tables to be exported first.
 
+### The server-side release guard (added 2026-12-13)
+
+On 2026-12-12 the only safety restart was a watcher in the operator's session. The session ended, `op-backend` stayed stopped about 25 hours, and the nightly `docker system prune` deleted the stopped container. `deploy/release-guard.sh` moves that safety net onto the server.
+
+Install once per release from the merged commit, then arm it **immediately before stopping the backend**:
+
+```
+install -m 0755 deploy/release-guard.sh /usr/local/sbin/op-release-guard
+/usr/local/sbin/op-release-guard arm 150     # minutes, 30 to 240; records PREV_IMAGE now
+docker stop -t 60 op-backend
+```
+
+| Situation when the timer fires | What the guard does |
+|---|---|
+| `release.yml` verified the rollout | Nothing: release.yml disarms only **after** post-rollout verification |
+| A workflow is running (heartbeat under 5 min old) | Waits, re-checks every 5 min, at most 36 times (180 min), then restores anyway |
+| Container exists on `PREV_IMAGE` (approval never came) | `docker start op-backend` |
+| Container exists on another image (rollout failed readiness) | Removes it and recreates it on `PREV_IMAGE` |
+| Container missing (pruned) | Recreates it on `PREV_IMAGE` |
+
+Arm also pins the image as `opportunity-pulse-backend:guard-prev` so it is never dangling while needed. Before removing any container the guard checks `PREV_IMAGE` still exists; if it does not, it leaves the container as it is and logs `RESTORE FAILED`. A host reboot while armed loses the transient timer: `op-release-guard status` then shows `timer running: no`, so restore by hand.
+
+Recreating re-points the compose tag at the recorded **ID** and runs `compose up --no-build`, so the container gets the full compose config and never a moved tag. The guard then checks the new container's image ID equals `PREV_IMAGE`, and logs `RESTORE FAILED` if not. Log: `/var/lib/op-release/guard.log`. State: `op-release-guard status`.
+
+**Between the two approvals** the guard stays armed. If it fires in the gap between `migrate.yml` and `release.yml`, the backend is back up on `PREV_IMAGE`; stop it again (`docker stop -t 60 op-backend`) before dispatching `release.yml`, whose freeze check requires it.
+
+The restart has the same ingestion consequences as any `PREV_IMAGE` restart (next section): it is choice **(a)**, ingestion resumes. Disarm (`op-release-guard disarm`) if you have deliberately chosen **(c)**.
+
+### Nightly backup status
+
+`op-backup` writes one line to `/backups/last_status` after every nightly run: `BACKUP_OK <time> <file> bytes=<n>` or `BACKUP_FAILED <time> pg_dump_exit=<n>`. Check it before a release: `docker exec op-backup cat /backups/last_status`. After any change to `deploy/backup/`, force-recreate the container (`docker compose -f docker-compose.prod.yml --env-file .env.prod -p opportunity-pulse up -d --no-deps --force-recreate backup`): its two files are single-file bind mounts, which keep the old content otherwise.
+
 ### Restarting the old image RE-ARMS ingestion
 
 This is the part not to gloss over. The previous image has **no `INGESTION_SCHEDULER_ENABLED` gate**, so starting it re-arms its generic ingestion scheduler.
