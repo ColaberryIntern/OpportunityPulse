@@ -51,8 +51,11 @@ jobs:
           EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
         run: |
           set -euo pipefail
-          # Validated here, from an env var, so only [0-9a-z.,-] can ever reach the SSH script below.
-          printf '%s' "$EXPECTED_MIGRATIONS" | grep -qE '^[0-9]{14}-[a-z0-9-]+\.js(,[0-9]{14}-[a-z0-9-]+\.js)*$' \
+          # Checked as ONE string with [[ =~ ]]: grep matches line by line, so a value
+          # with a newline would pass on its first line. The SSH step below also never
+          # pastes this value into its script; it receives it as an env var (envs:).
+          re='^[0-9]{14}-[a-z0-9-]+\.js(,[0-9]{14}-[a-z0-9-]+\.js)*$'
+          [[ "$EXPECTED_MIGRATIONS" =~ $re ]] \
             || { echo "::error::expected_migrations must be a comma list of migration file names"; exit 1; }
           [ "${{ inputs.confirm }}" = "MIGRATE" ] || { echo "::error::confirm must be MIGRATE"; exit 1; }
           [ -n "${{ inputs.backup_path }}" ]   || { echo "::error::backup_path required"; exit 1; }
@@ -62,15 +65,19 @@ jobs:
             echo "- ref: `${{ inputs.ref }}`"
             echo "- dump: `${{ inputs.backup_path }}`"
             echo "- expected sha256: `${{ inputs.backup_sha256 }}`"
-            echo "- expected migrations: `${EXPECTED_MIGRATIONS}`"
+            echo "- expected migrations: ${EXPECTED_MIGRATIONS}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify, restore-test, migrate and prove via SSH
         uses: appleboy/ssh-action@v1
+        env:
+          EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # Passed as an environment variable, never pasted into the script source.
+          envs: EXPECTED_MIGRATIONS
           script_stop: true
           script: |
             set -euo pipefail
@@ -93,7 +100,7 @@ jobs:
             MV=/tmp/op-migrate-verify.sh
             git show "${{ inputs.ref }}:deploy/migrate-verify.sh" > "$MV"
             export MV_PSQL="docker exec op-postgres psql -U $DBU -d $DBN -t -A"
-            EXPECTED_MIGRATIONS="${{ inputs.expected_migrations }}"
+            : "${EXPECTED_MIGRATIONS:?expected_migrations did not arrive via envs}"
             bash "$MV" validate-list "$EXPECTED_MIGRATIONS"
             echo "- expected migrations: ${EXPECTED_MIGRATIONS}" >> /tmp/release_evidence.txt
 
