@@ -105,6 +105,10 @@ Recreating re-points the compose tag at the recorded **ID** and runs `compose up
 
 The restart has the same ingestion consequences as any `PREV_IMAGE` restart (next section): it is choice **(a)**, ingestion resumes. Disarm (`op-release-guard disarm`) if you have deliberately chosen **(c)**.
 
+### Nightly backup status
+
+`op-backup` writes one line to `/backups/last_status` after every nightly run: `BACKUP_OK <time> <file> bytes=<n>` or `BACKUP_FAILED <time> pg_dump_exit=<n>`. Check it before a release: `docker exec op-backup cat /backups/last_status`. After any change to `deploy/backup/`, force-recreate the container (`docker compose -f docker-compose.prod.yml --env-file .env.prod -p opportunity-pulse up -d --no-deps --force-recreate backup`): its two files are single-file bind mounts, which keep the old content otherwise.
+
 ### Restarting the old image RE-ARMS ingestion
 
 This is the part not to gloss over. The previous image has **no `INGESTION_SCHEDULER_ENABLED` gate**, so starting it re-arms its generic ingestion scheduler.

@@ -13,8 +13,9 @@
 #     dump never counts as a backup and never displaces a good one in retention
 #   - retention: keep the KEEP newest backup_*.dump (default 7); runs only after a
 #     successful dump, so the newest good dump is never deleted
-#   - status: one line in $BACKUP_DIR/last_status, BACKUP_OK or BACKUP_FAILED,
-#     which the release checklist and operators read
+#   - status: one line in $BACKUP_DIR/last_status, BACKUP_OK or BACKUP_FAILED.
+#     Read by the release check (`docker exec op-backup cat /backups/last_status`,
+#     PRE-MIGRATION-FREEZE.md); no automated monitor reads it yet.
 #   - exit code non-zero on failure
 #
 # NOT HANDLED: disk full mid-dump beyond reporting it, database unreachable for
@@ -23,6 +24,8 @@ set -u
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 KEEP="${BACKUP_KEEP:-7}"
+# A KEEP below 1 would make retention delete the dump just written.
+case "$KEEP" in ''|*[!0-9]*|0) KEEP=7 ;; esac
 PG_DUMP="${PG_DUMP:-pg_dump}"
 PG_HOST="${PG_HOST:-postgres}"
 TIMESTAMP="$(date -u +%Y%m%d_%H%M%S)"

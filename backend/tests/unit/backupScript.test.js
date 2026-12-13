@@ -36,7 +36,7 @@ function setup(existing = []) {
   const fake = path.join(dir, 'pg_dump');
   fs.writeFileSync(fake, FAKE_PG_DUMP, { mode: 0o755 });
   for (const name of existing) fs.writeFileSync(path.join(backups, name), 'old');
-  const run = (mode) => spawnSync(SH, [fwd(SCRIPT)], {
+  const run = (mode, extra = {}) => spawnSync(SH, [fwd(SCRIPT)], {
     encoding: 'utf8',
     timeout: 30000,
     env: {
@@ -46,6 +46,7 @@ function setup(existing = []) {
       POSTGRES_USER: 'op',
       POSTGRES_DB: 'op',
       FAKE_PGDUMP_MODE: mode,
+      ...extra,
     },
   });
   const files = () => fs.readdirSync(backups).sort();
@@ -119,5 +120,13 @@ describe('deploy/backup/backup.sh', () => {
   test('crontab runs the script through /bin/sh, so it needs no exec bit on the mounted file', () => {
     const line = fs.readFileSync(CRONTAB, 'utf8').trim();
     expect(line).toMatch(/^0 2 \* \* \* \/bin\/sh \/backup\.sh /);
+  });
+
+  test('BACKUP_KEEP=0 is ignored (falls back to 7), so the new dump is never deleted', () => {
+    const b = setup(older(2));
+    try {
+      expect(b.run('ok', { BACKUP_KEEP: '0' }).status).toBe(0);
+      expect(b.dumps()).toHaveLength(3);
+    } finally { b.cleanup(); }
   });
 });
