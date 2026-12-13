@@ -293,7 +293,7 @@ function buildEmailHtml(report, dashboardUrl) {
 
   const summaryLine = summary
     ? `<p style="margin:0;color:#444;font-family:system-ui,sans-serif;font-size:14px">
-        Current state: ${summary.healthy} healthy · ${summary.stale || 0} stale · ${summary.zero_yield || 0} zero_yield · ${summary.failing || 0} failing · ${summary.disabled || 0} disabled.
+        Current state: ${summary.healthy} healthy · ${summary.stale || 0} stale · ${summary.zero_yield || 0} zero_yield · ${summary.failing || 0} failing · ${summary.paused || 0} paused · ${summary.disabled || 0} disabled.
        </p>`
     : '';
 

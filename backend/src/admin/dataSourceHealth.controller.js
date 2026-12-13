@@ -8,7 +8,9 @@
 //        On-demand ingest trigger. Reuses ingestion.service.runIngestion.
 //
 // Status derivation (priority order, first match wins):
-//   disabled    → enabled === false
+//   paused      → enabled === false AND config.pausedReason set (a deliberate,
+//                 explained pause; see ingestion/pausedSources.js)
+//   disabled    → enabled === false, no reason recorded
 //   failing     → last run status = 'failed', or 2 of last 3 runs had errors
 //   stale       → no successful run in > STALE_HOURS (default 48)
 //   zero_yield  → 3+ consecutive successful runs with recordsCreated === 0
@@ -23,6 +25,7 @@ const { successResponse, errorResponse } = require('../utils/apiResponse');
 const { DataSource, IngestionLog, Opportunity, sequelize } = require('../models');
 const channelsSvc = require('../oied/channels.service');
 const ingestionSvc = require('../ingestion/ingestion.service');
+const { classifySource } = require('../ingestion/pausedSources');
 
 const STALE_HOURS = 48;
 const ZERO_YIELD_RUNS = 3;     // consecutive zero-create runs to flag zero_yield
@@ -103,7 +106,8 @@ async function buildSourceChannelMap() {
 }
 
 function deriveStatus(source, recentLogs) {
-  if (!source.enabled) return 'disabled';
+  // 'paused' (with a recorded reason) or 'disabled': the shared definition.
+  if (!source.enabled) return classifySource(source, recentLogs, ZERO_YIELD_RUNS);
   if (recentLogs.length === 0) {
     // Enabled but never ran — treat as stale.
     return 'stale';
@@ -134,8 +138,17 @@ function deriveStatus(source, recentLogs) {
   return 'healthy';
 }
 
+/** Status plus, for a paused source, the reason the health page shows. */
+function statusFields(source, recentLogs) {
+  const status = deriveStatus(source, recentLogs);
+  return {
+    status,
+    paused_reason: status === 'paused' ? source.config.pausedReason : null,
+  };
+}
+
 function summarize(rows) {
-  const out = { healthy: 0, stale: 0, zero_yield: 0, failing: 0, disabled: 0 };
+  const out = { healthy: 0, stale: 0, zero_yield: 0, failing: 0, paused: 0, disabled: 0 };
   for (const r of rows) {
     if (out[r.status] != null) out[r.status] += 1;
   }
@@ -250,7 +263,7 @@ async function getDataSourcesHealth(req, res) {
         consecZero += 1;
       }
 
-      const status = deriveStatus(s, dsLogs);
+      const { status, paused_reason: pausedReason } = statusFields(s, dsLogs);
       const channel = sourceChannelMap.get(s.name) || { key: 'unknown', label: 'Unknown' };
       const trend = trendMap.get(s.id) || [];
       // Even if a source has no logs in the window, ensure padded trend exists.
@@ -265,6 +278,7 @@ async function getDataSourcesHealth(req, res) {
         type: s.type,
         channel,
         enabled: !!s.enabled,
+        paused_reason: pausedReason,
         schedule: s.schedule || null,
         last_run_at: last ? last.startedAt : null,
         last_run_status: last ? last.status : null,
@@ -320,4 +334,6 @@ module.exports = {
   // Exported for tests
   nextCronFire,
   deriveStatus,
+  statusFields,
+  summarize,
 };

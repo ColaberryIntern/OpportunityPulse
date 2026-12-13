@@ -85,4 +85,15 @@ d('20261213000001-pause-sbir-gov-source against real Postgres', () => {
     expect(r.enabled).toBe(false);
     expect(r.config.pausedReason).toBe('operator hold');
   });
+
+  it("up never overwrites a pause an operator made BEFORE the migration ran", async () => {
+    await sequelize.query("UPDATE data_sources SET enabled = false, config = '{\"pausedReason\":\"operator hold\"}'::jsonb WHERE name = 'sam_gov'");
+    await sequelize.query("UPDATE data_sources SET name = 'sbir_gov_old' WHERE name = 'sbir_gov'");
+    await sequelize.query("UPDATE data_sources SET name = 'sbir_gov' WHERE name = 'sam_gov'");
+    await pauseSbir.up(qi, Sequelize);
+    const r = await row('sbir_gov');
+    expect(r.enabled).toBe(false);
+    expect(r.config.pausedReason).toBe('operator hold');
+    expect(r.config.pausedBy).toBeUndefined();
+  });
 });

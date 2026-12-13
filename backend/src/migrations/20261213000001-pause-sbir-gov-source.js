@@ -8,8 +8,8 @@
 // (run this migration's down, or set enabled=true and remove pausedReason).
 //
 // Data only, no schema change. Idempotent: up only touches the row while it is
-// enabled or lacks this reason; down only reverses a pause this migration made
-// (it leaves an operator's own pause alone).
+// enabled (or carries this migration's own stale reason); it never overwrites a
+// pause an operator already made. Down only reverses a pause this migration made.
 
 const NAME = 'sbir_gov';
 const REASON = 'sbir.gov API returns HTTP 403 to every request since 2026-08-14';
@@ -24,7 +24,8 @@ module.exports = {
                        || jsonb_build_object('pausedReason', CAST(:reason AS text), 'pausedBy', CAST(:mark AS text), 'pausedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
               updated_at = now()
         WHERE name = :name
-          AND (enabled = true OR COALESCE(config->>'pausedReason', '') <> :reason)`,
+          AND (enabled = true
+               OR (config->>'pausedBy' = :mark AND COALESCE(config->>'pausedReason', '') <> :reason))`,
       { replacements: { name: NAME, reason: REASON, mark: MARK } },
     );
   },
