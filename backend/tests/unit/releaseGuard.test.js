@@ -279,4 +279,16 @@ describe('release-guard.sh', () => {
       expect(g.armed()).toBe(false);
     } finally { g.cleanup(); }
   });
+
+  test('15. armed but prev_image missing: RESTORE FAILED logged, exit 4, nothing touched', () => {
+    const g = setup({ container: PREV });
+    try {
+      expect(g.run(['arm']).status).toBe(0);
+      fs.rmSync(path.join(g.state, 'prev_image'));
+      const fire = g.run(['fire']);
+      expect(fire.status).toBe(4);
+      expect(g.log()).toMatch(/RESTORE FAILED: armed but prev_image is missing/);
+      expect(g.calls()).not.toMatch(/rm -f op-backend|compose/);
+    } finally { g.cleanup(); }
+  });
 });

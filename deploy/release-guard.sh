@@ -34,7 +34,7 @@
 # FAILURE MODES HANDLED: session death, failed rollout, pruned container, stale
 # heartbeat, double arm, out-of-range timer, timer that fails to start (arm refuses
 # and says do not stop op-backend). Arm pins PREV_IMAGE with a guard-prev tag.
-# Every restore failure (PREV_IMAGE gone, start/rm/tag/compose failing, wrong image
+# Every restore failure (PREV_IMAGE gone or its state file missing, start/rm/tag/compose failing, wrong image
 # after) is logged to guard.log as RESTORE FAILED and exits 4; if PREV_IMAGE is gone
 # the existing container is left untouched. NOT HANDLED: docker daemon down, and a
 # host reboot while armed (transient timers do not survive it: run `status`, which
@@ -190,7 +190,8 @@ cmd_fire() {
   done
 
   local prev current
-  prev="$(cat "${STATE_DIR}/prev_image")"
+  prev="$(cat "${STATE_DIR}/prev_image" 2>/dev/null)" || prev=""
+  [ -n "$prev" ] || restore_failed "armed but prev_image is missing or empty (state corrupted); ${CONTAINER} left as it is"
   current="$(container_image)"
   if [ -n "$current" ] && [ "$current" = "$prev" ]; then
     log "fire: ${CONTAINER} exists on PREV_IMAGE; starting it"
