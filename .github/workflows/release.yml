@@ -189,6 +189,19 @@ jobs:
             fi
             echo "  op-backend: not running"
 
+            # ---- RELEASE GUARD HEARTBEAT (deploy/release-guard.sh). While this
+            # run is alive, the server-side guard defers its safety restart. The
+            # loop writes nothing to stdout so it cannot hold the SSH session open,
+            # and it ends itself within 60s once this shell exits (it watches the
+            # parent PID rather than relying on an EXIT trap, which later steps reset).
+            if [ -x /usr/local/sbin/op-release-guard ]; then
+              GUARD_PARENT=$$
+              ( while kill -0 "$GUARD_PARENT" 2>/dev/null; do /usr/local/sbin/op-release-guard heartbeat >/dev/null 2>&1 || true; sleep 60; done ) >/dev/null 2>&1 &
+              echo "  release guard: heartbeat running ($(/usr/local/sbin/op-release-guard status))"
+            else
+              echo "WARNING: /usr/local/sbin/op-release-guard is not installed; no server-side safety restart." >&2
+            fi
+
             # Leftover one-shot containers from an earlier `compose run` would also
             # be application processes. There must be none.
             STRAY=$(docker ps --format '{{.Names}}' | grep -E 'backend[-_]run[-_]' || true)
@@ -338,6 +351,11 @@ jobs:
             # and skip every data comparison — which is exactly what the previous
             # arrangement did while its unit tests passed.
             EXPECTED_CONFIG="$(printf '%s' "${{ inputs.expected_config }}" | tr ',' ' ')" BASELINE_BEFORE=/tmp/op-baseline-before.txt bash scripts/release/post-rollout-verify.sh
+
+            # ---- Verified: cancel the server-side safety restart. Disarming only
+            # after post-rollout verification means a failed rollout leaves the
+            # guard armed, and it restores PREV_IMAGE if nobody else does.
+            if [ -x /usr/local/sbin/op-release-guard ]; then /usr/local/sbin/op-release-guard disarm; fi
 
             # The before/after comparison that used to live here is now performed
             # by post-rollout-verify.sh above, across ALL measured labels including
