@@ -75,8 +75,8 @@ start_timer() {
     command -v setsid >/dev/null 2>&1 && detach=(setsid)
     ${detach[@]+"${detach[@]}"} nohup bash -c 'echo $$ > "$3"; sleep "$1"; exec bash "$2" fire' _ "$seconds" "$SELF" "${STATE_DIR}/timer.pid" \
       >> "${STATE_DIR}/guard.log" 2>&1 < /dev/null &
-    local i
-    for i in $(seq 1 50); do [ -s "${STATE_DIR}/timer.pid" ] && break; sleep 0.1; done
+    local _i
+    for _i in $(seq 1 50); do [ -s "${STATE_DIR}/timer.pid" ] && break; sleep 0.1; done
     [ -s "${STATE_DIR}/timer.pid" ] || { echo "arm: timer did not start" >&2; exit 5; }
   fi
 }
