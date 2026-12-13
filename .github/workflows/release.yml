@@ -38,12 +38,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Confirmation must be explicit
+        # Every operator input is read from env and checked as ONE string here, in
+        # preflight, which the deploy job needs. Pasting ${{ inputs.* }} into a run:
+        # script lets a value with a quote, backtick or newline run as shell; after
+        # this step, only values of the checked shape reach any later paste.
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ inputs.ref }}
+          RAW: ${{ inputs.expected_config }}
+          SKIP_REASON: ${{ inputs.skip_reason }}
         run: |
           set -euo pipefail
-          if [ "${{ inputs.confirm }}" != "DEPLOY" ]; then
-            echo "::error::confirm must be exactly DEPLOY. Got: '${{ inputs.confirm }}'"
+          if [ "$CONFIRM" != "DEPLOY" ]; then
+            echo "::error::confirm must be exactly DEPLOY"
             exit 1
           fi
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::ref must be a full 40-character lowercase commit SHA"; exit 1; }
+          [[ "$RAW" =~ ^[A-Z_]+=[A-Za-z]+(,[A-Z_]+=[A-Za-z]+)*$ ]] \
+            || { echo "::error::expected_config must look like NAME=true,NAME=false"; exit 1; }
+          reason_re='^[A-Za-z0-9 .,:_/()-]*$'
+          [[ "$SKIP_REASON" =~ $reason_re && ${#SKIP_REASON} -le 300 ]] \
+            || { echo "::error::skip_reason may only use letters, digits, spaces and .,:_/()-"; exit 1; }
 
           # Expected configuration is validated HERE, on the runner, in the
           # preflight job — before the operator interrupts production.
@@ -54,7 +70,6 @@ jobs:
           # the rollout had already happened. Reading the expectation from
           # production would be worse: a check that agrees with whatever it finds
           # asserts nothing. So the operator declares it and this validates it.
-          RAW="${{ inputs.expected_config }}"
           if [ -z "$RAW" ]; then
             echo "::error::expected_config is required"
             exit 1
@@ -94,7 +109,7 @@ jobs:
           set -euo pipefail
           {
             echo "### Release candidate"
-            echo "- sha: `$(git rev-parse HEAD)`"
+            echo "- sha: $(git rev-parse HEAD)"
             echo "- $(git log -1 --format='%an, %ad')"
             echo "- subject: $(git log -1 --format='%s')"
           } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -107,14 +122,16 @@ jobs:
 
       - name: Record a preflight bypass
         if: ${{ inputs.skip_preflight }}
+        env:
+          SKIP_REASON: ${{ inputs.skip_reason }}
         run: |
           set -euo pipefail
-          if [ -z "${{ inputs.skip_reason }}" ]; then
+          if [ -z "$SKIP_REASON" ]; then
             echo "::error::skip_preflight requires skip_reason"
             exit 1
           fi
-          echo "::warning::PREFLIGHT BYPASSED: ${{ inputs.skip_reason }}"
-          echo "PREFLIGHT BYPASSED: ${{ inputs.skip_reason }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::PREFLIGHT BYPASSED: ${SKIP_REASON}"
+          echo "PREFLIGHT BYPASSED: ${SKIP_REASON}" >> "$GITHUB_STEP_SUMMARY"
           node backend/src/scripts/releasePreflight.js --json || true
 
   deploy:

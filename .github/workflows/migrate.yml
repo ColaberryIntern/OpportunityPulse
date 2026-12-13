@@ -49,22 +49,32 @@ jobs:
       - name: Operator intent must be explicit
         env:
           EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
+          CONFIRM: ${{ inputs.confirm }}
+          REF: ${{ inputs.ref }}
+          BACKUP_PATH: ${{ inputs.backup_path }}
+          BACKUP_SHA256: ${{ inputs.backup_sha256 }}
         run: |
           set -euo pipefail
+          # Every input is checked here, from env, before the SSH step: the SSH
+          # script still pastes ref and backup_path, so only these shapes may reach it.
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::ref must be a full 40-character lowercase commit SHA"; exit 1; }
+          [[ "$BACKUP_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+            || { echo "::error::backup_path must be an absolute path of letters, digits and ._/-"; exit 1; }
+          [[ "$BACKUP_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::backup_sha256 must be 64 lowercase hex characters"; exit 1; }
           # Checked as ONE string with [[ =~ ]]: grep matches line by line, so a value
           # with a newline would pass on its first line. The SSH step below also never
           # pastes this value into its script; it receives it as an env var (envs:).
           re='^[0-9]{14}-[a-z0-9-]+\.js(,[0-9]{14}-[a-z0-9-]+\.js)*$'
           [[ "$EXPECTED_MIGRATIONS" =~ $re ]] \
             || { echo "::error::expected_migrations must be a comma list of migration file names"; exit 1; }
-          [ "${{ inputs.confirm }}" = "MIGRATE" ] || { echo "::error::confirm must be MIGRATE"; exit 1; }
-          [ -n "${{ inputs.backup_path }}" ]   || { echo "::error::backup_path required"; exit 1; }
-          [ -n "${{ inputs.backup_sha256 }}" ] || { echo "::error::backup_sha256 required"; exit 1; }
+          [ "$CONFIRM" = "MIGRATE" ] || { echo "::error::confirm must be MIGRATE"; exit 1; }
           {
             echo "### Migration authorization"
-            echo "- ref: `${{ inputs.ref }}`"
-            echo "- dump: `${{ inputs.backup_path }}`"
-            echo "- expected sha256: `${{ inputs.backup_sha256 }}`"
+            echo "- ref: ${REF}"
+            echo "- dump: ${BACKUP_PATH}"
+            echo "- expected sha256: ${BACKUP_SHA256}"
             echo "- expected migrations: ${EXPECTED_MIGRATIONS}"
           } >> "$GITHUB_STEP_SUMMARY"
 
