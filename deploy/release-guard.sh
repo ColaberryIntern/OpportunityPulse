@@ -32,8 +32,13 @@
 #     result is checked: the new container's image ID must equal PREV_IMAGE.
 #
 # FAILURE MODES HANDLED: session death, failed rollout, pruned container, stale
-# heartbeat, double arm, out-of-range timer. NOT HANDLED: docker daemon down, disk
-# full, PREV_IMAGE itself deleted (logged as RESTORE FAILED; manual recovery per
+# heartbeat, double arm, out-of-range timer, timer that fails to start (arm refuses
+# and says do not stop op-backend). Arm pins PREV_IMAGE with a guard-prev tag.
+# Every restore failure (PREV_IMAGE gone, start/rm/tag/compose failing, wrong image
+# after) is logged to guard.log as RESTORE FAILED and exits 4; if PREV_IMAGE is gone
+# the existing container is left untouched. NOT HANDLED: docker daemon down, and a
+# host reboot while armed (transient timers do not survive it: run `status`, which
+# then reports timer running: no, and restore by hand per
 # docs/gov-phase2/PRE-MIGRATION-FREEZE.md section 3).
 set -euo pipefail
 
@@ -65,8 +70,10 @@ start_timer() {
   local minutes="$1"
   local seconds=$(( minutes * SECONDS_PER_MINUTE ))
   if [ "$USE_SYSTEMD" != "0" ] && command -v systemd-run >/dev/null 2>&1; then
+    # A failed transient unit stays loaded and would block the next systemd-run.
+    systemctl reset-failed "${UNIT}.timer" "${UNIT}.service" >/dev/null 2>&1 || true
     systemd-run --quiet --unit="${UNIT}" --on-active="${seconds}s" --timer-property=AccuracySec=1s \
-      /bin/bash "$SELF" fire
+      /bin/bash "$SELF" fire || return 1
     : > "${STATE_DIR}/timer.systemd"
   else
     # The timer writes its OWN pid: $! would be setsid's, and setsid may fork and exit.
@@ -77,13 +84,14 @@ start_timer() {
       >> "${STATE_DIR}/guard.log" 2>&1 < /dev/null &
     local _i
     for _i in $(seq 1 50); do [ -s "${STATE_DIR}/timer.pid" ] && break; sleep 0.1; done
-    [ -s "${STATE_DIR}/timer.pid" ] || { echo "arm: timer did not start" >&2; exit 5; }
+    [ -s "${STATE_DIR}/timer.pid" ] || return 1
   fi
 }
 
 stop_timer() {
   if [ -f "${STATE_DIR}/timer.systemd" ]; then
     systemctl stop "${UNIT}.timer" "${UNIT}.service" 2>/dev/null || true
+    systemctl reset-failed "${UNIT}.timer" "${UNIT}.service" >/dev/null 2>&1 || true
     rm -f "${STATE_DIR}/timer.systemd"
   fi
   if [ -f "${STATE_DIR}/timer.pid" ]; then
@@ -91,6 +99,8 @@ stop_timer() {
     rm -f "${STATE_DIR}/timer.pid"
   fi
 }
+
+container_image() { docker inspect --type container -f '{{.Image}}' "$CONTAINER" 2>/dev/null || true; }
 
 cmd_arm() {
   local minutes="${1:-150}"
@@ -104,15 +114,24 @@ cmd_arm() {
     return 0
   fi
   local prev
-  prev="$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
+  prev="$(container_image)"
   if [ -z "$prev" ]; then
     echo "arm: ${CONTAINER} does not exist, so there is no image to protect. Not armed." >&2
     exit 3
   fi
+  # Pin the image with its own tag so it is never "dangling" while the guard
+  # needs it. Recovery still goes by the recorded ID, never by this tag.
+  docker tag "$prev" "${COMPOSE_TAG}:guard-prev" || { echo "arm: could not pin PREV_IMAGE ${prev}. Not armed." >&2; exit 5; }
   printf '%s\n' "$prev" > "${STATE_DIR}/prev_image"
-  date -u +%s > "${STATE_DIR}/armed"
   rm -f "${STATE_DIR}/heartbeat"
-  start_timer "$minutes"
+  # Written before the timer starts (a short timer may fire at once), and removed
+  # again if the timer fails, so "armed" never stands without a timer behind it.
+  date -u +%s > "${STATE_DIR}/armed"
+  if ! start_timer "$minutes"; then
+    rm -f "${STATE_DIR}/armed" "${STATE_DIR}/prev_image"
+    echo "arm: the timer did not start. NOT armed: do not stop op-backend." >&2
+    exit 5
+  fi
   log "armed: PREV_IMAGE=${prev}, fires in ${minutes} min unless disarmed or a workflow heartbeat is fresh"
 }
 
@@ -136,14 +155,20 @@ heartbeat_fresh() {
   [ $(( now - beat )) -lt "$HEARTBEAT_FRESH_SECONDS" ]
 }
 
+# Every failure on the restore path lands here: logged to guard.log, exit 4.
+restore_failed() {
+  log "RESTORE FAILED: $1. Manual recovery: docs/gov-phase2/PRE-MIGRATION-FREEZE.md section 3"
+  exit 4
+}
+
 recreate_on_prev() {
   local prev="$1"
-  docker tag "$prev" "${COMPOSE_TAG}:latest"
-  ( cd "$APP_DIR"
+  docker tag "$prev" "${COMPOSE_TAG}:latest" || return 1
+  ( cd "$APP_DIR" || exit 1
     local env_flag=()
-    [ -f .env.prod ] && env_flag=(--env-file .env.prod)
+    if [ -f .env.prod ]; then env_flag=(--env-file .env.prod); fi
     docker compose ${env_flag[@]+"${env_flag[@]}"} -f docker-compose.prod.yml -p opportunity-pulse \
-      up -d --no-build --no-deps --force-recreate backend )
+      up -d --no-build --no-deps --force-recreate backend ) || return 1
 }
 
 cmd_fire() {
@@ -166,25 +191,27 @@ cmd_fire() {
 
   local prev current
   prev="$(cat "${STATE_DIR}/prev_image")"
-  current="$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
+  current="$(container_image)"
   if [ -n "$current" ] && [ "$current" = "$prev" ]; then
     log "fire: ${CONTAINER} exists on PREV_IMAGE; starting it"
-    docker start "$CONTAINER" >/dev/null
-  elif [ -n "$current" ]; then
-    log "fire: ${CONTAINER} is on ${current}, not PREV_IMAGE ${prev} (failed rollout); removing and recreating on PREV_IMAGE"
-    docker rm -f "$CONTAINER" >/dev/null
-    recreate_on_prev "$prev"
+    docker start "$CONTAINER" >/dev/null || restore_failed "docker start ${CONTAINER} failed"
   else
-    log "fire: ${CONTAINER} is missing; recreating on PREV_IMAGE ${prev}"
-    recreate_on_prev "$prev"
+    # Check the image BEFORE removing anything: without it, removing the candidate
+    # would turn "wrong container" into "no container".
+    docker image inspect "$prev" >/dev/null 2>&1 \
+      || restore_failed "PREV_IMAGE ${prev} is not present; ${CONTAINER} left as it was (${current:-missing})"
+    if [ -n "$current" ]; then
+      log "fire: ${CONTAINER} is on ${current}, not PREV_IMAGE ${prev} (failed rollout); removing and recreating on PREV_IMAGE"
+      docker rm -f "$CONTAINER" >/dev/null || restore_failed "could not remove the candidate container"
+    else
+      log "fire: ${CONTAINER} is missing; recreating on PREV_IMAGE ${prev}"
+    fi
+    recreate_on_prev "$prev" || restore_failed "recreating ${CONTAINER} on PREV_IMAGE ${prev} failed"
   fi
 
   local after
-  after="$(docker inspect -f '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
-  if [ "$after" != "$prev" ]; then
-    log "RESTORE FAILED: ${CONTAINER} image is '${after}', expected ${prev}. Manual recovery: PRE-MIGRATION-FREEZE.md section 3"
-    exit 4
-  fi
+  after="$(container_image)"
+  [ "$after" = "$prev" ] || restore_failed "${CONTAINER} image is '${after}', expected ${prev}"
   rm -f "${STATE_DIR}/armed" "${STATE_DIR}/heartbeat" "${STATE_DIR}/timer.systemd"
   log "restored: ${CONTAINER} running on PREV_IMAGE ${prev}; guard cleared"
 }

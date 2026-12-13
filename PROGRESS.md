@@ -8,6 +8,29 @@ This file was created mid-stream on 2026-05-05; entries before that date are int
 
 ---
 
+## Release 1 (ops hardening): release guard, working backups, general migrate.yml, sbir_gov paused
+
+- [x] SB1.1 Server-side release guard so `op-backend` is never left stopped by an abandoned release. Repository-only; not deployed.
+  - Date: 2026-12-13
+  - What changed: New `deploy/release-guard.sh` (arm / heartbeat / disarm / fire / status), installed by the operator as `/usr/local/sbin/op-release-guard`. Arm records `PREV_IMAGE` by ID, pins it as `opportunity-pulse-backend:guard-prev`, and starts a detached timer (systemd-run; setsid/nohup fallback; 30 to 240 min, default 150). Fire does nothing if disarmed, defers while a workflow heartbeat is under 5 min old (at most 36 re-checks, 180 min), otherwise restores op-backend on `PREV_IMAGE`: start if the container is on it, remove and recreate if it is on another image (failed rollout), recreate if missing. It checks `PREV_IMAGE` exists BEFORE removing anything, verifies the resulting image ID, and logs every failure as `RESTORE FAILED` (exit 4). `migrate.yml` and `release.yml` heartbeat while they run; `release.yml` disarms only after `post-rollout-verify.sh`. Runbook section in `docs/gov-phase2/PRE-MIGRATION-FREEZE.md`.
+  - Verification: `tests/unit/releaseGuard.test.js` 14/14 with a fake docker (session gone, pruned container, candidate container, fresh then stale heartbeat, disarmed, double arm, bounds, no container, lock TTL, workflow wiring, PREV_IMAGE deleted, compose failure, start failure, pin). Mutation-checked: dropping the image check, the heartbeat defer, or disarming before verification each fails a test. shellcheck 0.12 clean; actionlint 1.7.12 clean on both workflows.
+  - Notes: Why: on 2026-12-12 the only safety restart lived in the operator's laptop session; it died with the session, OP was down about 25 hours, and the nightly `docker system prune` deleted the stopped container. Not handled: a host reboot while armed (transient timers do not survive it; `status` then shows `timer running: no`). The systemd path is exercised in production only; tests cover the fallback.
+- [x] SB1.2 Fix `op-backup`, which has written no file since 2026-02.
+  - Date: 2026-12-13
+  - What changed: Root cause, quoted from the container's `/var/log/backup.log`: `/bin/sh: /backup.sh: Permission denied` on every run (bind-mounted with git mode 100644, executed directly). The crontab now runs `/bin/sh /backup.sh`; the script is POSIX sh, writes a `.partial` and renames only on success, treats an empty dump as a failure, keeps the 7 newest only after a good dump, and writes `BACKUP_OK` / `BACKUP_FAILED` to `/backups/last_status`.
+  - Verification: `tests/unit/backupScript.test.js` 7/7 with a fake pg_dump (success, failure, half-written, empty, retention at 7 and 8, crontab form); mutation-checked (off-by-one retention, crontab without `/bin/sh`, accepting an empty dump). shellcheck clean.
+  - Notes: Single-file bind mounts pin the old inode, so `op-backup` must be force-recreated at release or it keeps running the old files.
+- [x] SB1.3 Pause the dead `sbir_gov` source with a recorded reason; the digest says so.
+  - Date: 2026-12-13
+  - What changed: Migration `20261213000001-pause-sbir-gov-source` sets `enabled=false` plus `config.pausedReason` ("sbir.gov API returns HTTP 403 to every request since 2026-08-14"), idempotent, and its down reverses only its own pause. New `ingestion/pausedSources.js` (`classifySource`, shared by the health monitor; `describePausedSources` for the digest summary).
+  - Verification: `tests/unit/pausedSources.test.js` 11/11 and the existing monitor/digest suites (33 total). `tests/integration/govPhase2SbirPauseMigration.integration.test.js` (up, no-op re-run, others untouched, down/up, operator pause kept) passed on real Postgres in Gov Phase 2 run 49155291684.
+  - Notes: Measured in production 2026-12-13: last success 2026-08-13, then 228 failed runs. The adapter is unchanged: a plain 403 already fails the run honestly; the defect was a dead source scheduled forever.
+- [x] SB1.4 Generalize `migrate.yml`, which only worked for the Phase 2 migration.
+  - Date: 2026-12-13
+  - What changed: New required input `expected_migrations` (validated on the runner from an env var). New `deploy/migrate-verify.sh`, fetched from the reviewed ref: `validate-list`, `check-image`, `snapshot`, `prove` (the newly applied set must equal the declared set; row count, deadline checksum and `ingestion_logs` unchanged). The Phase-2-only proofs (empty `gov_*` tables, nothing verified, a trigger probe expecting zero rows) are removed; restore verification, drain and freeze are unchanged.
+  - Verification: `tests/integration/govPhase2MigrateVerify.integration.test.js` (populated gov tables pass; missing, undeclared, changed close_date and an ingestion_logs write each fail; image check; list validation) runs in the Gov Phase 2 Postgres job. actionlint and shellcheck clean.
+  - Notes: Without this, the two migrations waiting since 2026-12-09 would have committed and then failed the workflow's own proof with the backend stopped, because production holds thousands of gov rows.
+
 ## Admin password removed from the capture scripts (it was rotated in production first)
 
 - [x] Remove the dead OP admin password from all 27 `backend/scripts/capture-*.js` files; scripts now read `OP_ADMIN_PASSWORD` from the environment and stop with a clear message when it is missing.

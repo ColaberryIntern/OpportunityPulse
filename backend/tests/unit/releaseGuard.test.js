@@ -28,7 +28,11 @@ const FAKE_DOCKER = `#!/usr/bin/env bash
 D="$FAKE_DOCKER_DIR"
 echo "$*" >> "$D/calls.log"
 safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+# Failure injection: FAKE_FAIL is a comma list of subcommands that exit 1.
+case ",$FAKE_FAIL," in *",$1,"*) echo "fake docker: $1 failed" >&2; exit 1 ;; esac
 case "$1" in
+  image)
+    [ -f "$D/images/$(safe "$3")" ] || exit 1 ;;
   inspect)
     name="\${@: -1}"
     [ -f "$D/containers/$name" ] || exit 1
@@ -40,6 +44,7 @@ case "$1" in
     name="\${@: -1}"
     rm -f "$D/containers/$name" "$D/running/$name" ;;
   tag)
+    [ -f "$D/images/$(safe "$2")" ] || { echo "No such image: $2" >&2; exit 1; }
     printf '%s\\n' "$2" > "$D/tags/$(safe "$3")" ;;
   compose)
     case " $* " in *" up "*)
@@ -51,15 +56,16 @@ case "$1" in
 esac
 `;
 
-function setup({ container = PREV, running = false, tag = CAND } = {}) {
+function setup({ container = PREV, running = false, tag = CAND, images = [PREV, CAND] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relguard-'));
   const bin = path.join(dir, 'bin');
   const fake = path.join(dir, 'docker-state');
   const state = path.join(dir, 'state');
   const app = path.join(dir, 'app');
-  for (const d of [bin, fake, state, app, path.join(fake, 'containers'), path.join(fake, 'running'), path.join(fake, 'tags')]) {
+  for (const d of [bin, fake, state, app, path.join(fake, 'containers'), path.join(fake, 'running'), path.join(fake, 'tags'), path.join(fake, 'images')]) {
     fs.mkdirSync(d, { recursive: true });
   }
+  for (const img of images) fs.writeFileSync(path.join(fake, 'images', img.replace(/[^A-Za-z0-9._-]/g, '_')), '');
   fs.writeFileSync(path.join(bin, 'docker'), FAKE_DOCKER, { mode: 0o755 });
   fs.writeFileSync(path.join(app, 'docker-compose.prod.yml'), 'services: {}\n');
   if (container) fs.writeFileSync(path.join(fake, 'containers', 'op-backend'), `${container}\n`);
@@ -87,6 +93,7 @@ function setup({ container = PREV, running = false, tag = CAND } = {}) {
     log: () => read(path.join(state, 'guard.log')) || '',
     armed: () => fs.existsSync(path.join(state, 'armed')),
     state,
+    fake,
     cleanup: () => { run(['disarm']); fs.rmSync(dir, { recursive: true, force: true }); },
   };
 }
@@ -222,5 +229,54 @@ describe('release-guard.sh', () => {
     const disarmAt = release.indexOf('op-release-guard disarm');
     expect(verifyAt).toBeGreaterThan(0);
     expect(disarmAt).toBeGreaterThan(verifyAt);
+  });
+
+  test('11. PREV_IMAGE deleted + candidate container: candidate NOT removed, RESTORE FAILED logged, exit 4', () => {
+    const g = setup({ container: PREV });
+    try {
+      expect(g.run(['arm']).status).toBe(0);
+      fs.writeFileSync(path.join(g.fake, 'containers', 'op-backend'), `${CAND}\n`);
+      // the nightly prune removed the previous image after the failed rollout
+      for (const f of fs.readdirSync(path.join(g.fake, 'images'))) fs.rmSync(path.join(g.fake, 'images', f));
+      const fire = g.run(['fire']);
+      expect(fire.status).toBe(4);
+      expect(g.image()).toBe(CAND);
+      expect(g.calls()).not.toMatch(/rm -f op-backend/);
+      expect(g.log()).toMatch(/RESTORE FAILED: PREV_IMAGE .* is not present/);
+    } finally { g.cleanup(); }
+  });
+
+  test('12. compose up fails during recreate: RESTORE FAILED logged, non-zero exit', () => {
+    const g = setup({ container: PREV });
+    try {
+      expect(g.run(['arm']).status).toBe(0);
+      fs.rmSync(path.join(g.fake, 'containers', 'op-backend'));
+      const fire = g.run(['fire'], { FAKE_FAIL: 'compose' });
+      expect(fire.status).toBe(4);
+      expect(g.log()).toMatch(/RESTORE FAILED: recreating op-backend/);
+    } finally { g.cleanup(); }
+  });
+
+  test('13. docker start fails: RESTORE FAILED logged, non-zero exit', () => {
+    const g = setup({ container: PREV });
+    try {
+      expect(g.run(['arm']).status).toBe(0);
+      const fire = g.run(['fire'], { FAKE_FAIL: 'start' });
+      expect(fire.status).toBe(4);
+      expect(g.log()).toMatch(/RESTORE FAILED: docker start op-backend failed/);
+      expect(g.armed()).toBe(true); // still armed: nothing was restored
+    } finally { g.cleanup(); }
+  });
+
+  test('14. arm pins PREV_IMAGE with a guard-prev tag; a failed pin means not armed', () => {
+    const g = setup({ container: PREV });
+    try {
+      expect(g.run(['arm']).status).toBe(0);
+      expect(g.calls()).toMatch(new RegExp(`tag ${PREV} opportunity-pulse-backend:guard-prev`));
+      g.run(['disarm']);
+      const r = g.run(['arm'], { FAKE_FAIL: 'tag' });
+      expect(r.status).toBe(5);
+      expect(g.armed()).toBe(false);
+    } finally { g.cleanup(); }
   });
 });

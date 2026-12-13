@@ -97,6 +97,8 @@ docker stop -t 60 op-backend
 | Container exists on another image (rollout failed readiness) | Removes it and recreates it on `PREV_IMAGE` |
 | Container missing (pruned) | Recreates it on `PREV_IMAGE` |
 
+Arm also pins the image as `opportunity-pulse-backend:guard-prev` so it is never dangling while needed. Before removing any container the guard checks `PREV_IMAGE` still exists; if it does not, it leaves the container as it is and logs `RESTORE FAILED`. A host reboot while armed loses the transient timer: `op-release-guard status` then shows `timer running: no`, so restore by hand.
+
 Recreating re-points the compose tag at the recorded **ID** and runs `compose up --no-build`, so the container gets the full compose config and never a moved tag. The guard then checks the new container's image ID equals `PREV_IMAGE`, and logs `RESTORE FAILED` if not. Log: `/var/lib/op-release/guard.log`. State: `op-release-guard status`.
 
 **Between the two approvals** the guard stays armed. If it fires in the gap between `migrate.yml` and `release.yml`, the backend is back up on `PREV_IMAGE`; stop it again (`docker stop -t 60 op-backend`) before dispatching `release.yml`, whose freeze check requires it.
