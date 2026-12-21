@@ -73,6 +73,19 @@ describe('release.yml preflight input checks', () => {
     }
   });
 
+  test('expected_migrations is optional; when given it must be a comma list and hostile values never run', () => {
+    expect(runStep(step.script, { ...good, EXPECTED_MIGRATIONS: '' }).out).toMatch(/no migrations declared/);
+    const list = '20261105000001-register-state-portal-sources.js,20261213000001-pause-sbir-gov-source.js';
+    const ok = runStep(step.script, { ...good, EXPECTED_MIGRATIONS: list });
+    expect(ok.status).toBe(0);
+    expect(ok.out).toMatch(/migrations in this window/);
+    for (const bad of HOSTILE.slice(0, 4).concat(['20261213000001-a.js, 20261209000001-b.js'])) {
+      const r = runStep(step.script, { ...good, EXPECTED_MIGRATIONS: bad });
+      expect(r.pwned).toBe(false);
+      expect(r.status).not.toBe(0);
+    }
+  });
+
   test('a short SHA or a branch name is rejected as ref', () => {
     expect(runStep(step.script, { ...good, REF: 'fea4b0b' }).status).not.toBe(0);
     expect(runStep(step.script, { ...good, REF: 'main' }).status).not.toBe(0);
@@ -97,8 +110,6 @@ describe('migrate.yml operator intent checks', () => {
   const good = {
     CONFIRM: 'MIGRATE',
     REF: SHA,
-    BACKUP_PATH: '/opt/opportunity-pulse/release-backups/pre-migrate-20261211T140403Z.dump',
-    BACKUP_SHA256: 'a'.repeat(64),
     EXPECTED_MIGRATIONS: '20261213000001-pause-sbir-gov-source.js',
   };
 
@@ -111,7 +122,7 @@ describe('migrate.yml operator intent checks', () => {
     expect(r.status).toBe(0);
   });
 
-  test.each(['REF', 'BACKUP_PATH', 'BACKUP_SHA256', 'CONFIRM', 'EXPECTED_MIGRATIONS'])(
+  test.each(['REF', 'CONFIRM', 'EXPECTED_MIGRATIONS'])(
     'hostile %s values are rejected and never run',
     (key) => {
       for (const bad of HOSTILE) {
@@ -122,9 +133,8 @@ describe('migrate.yml operator intent checks', () => {
     },
   );
 
-  test('a relative backup path or a short checksum is rejected', () => {
-    expect(runStep(step.script, { ...good, BACKUP_PATH: 'backup.dump' }).status).not.toBe(0);
-    expect(runStep(step.script, { ...good, BACKUP_SHA256: 'abc123' }).status).not.toBe(0);
+  test('the dump is no longer an operator input: the job takes it after the approval', () => {
+    expect(wf('migrate.yml')).not.toMatch(/backup_path|backup_sha256/);
   });
 
   test('no summary line wraps a value in backticks', () => {

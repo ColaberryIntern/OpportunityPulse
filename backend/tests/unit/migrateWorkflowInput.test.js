@@ -49,7 +49,7 @@ describe('migrate.yml expected_migrations input', () => {
     const sshStart = WF.indexOf('uses: appleboy/ssh-action');
     expect(sshStart).toBeGreaterThan(0);
     const ssh = WF.slice(sshStart);
-    expect(ssh).toMatch(/envs: EXPECTED_MIGRATIONS/);
+    expect(ssh).toMatch(/envs: (REF,)?EXPECTED_MIGRATIONS/);
     const script = ssh.slice(ssh.indexOf('script: |'));
     expect(script).not.toMatch(/inputs\.expected_migrations/);
   });

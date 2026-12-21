@@ -1,18 +1,17 @@
 name: Migrate production database (manual)
 
-# Migrations run BEFORE the application rollout, and from an artifact that
-# actually contains them.
+# Migration ONLY. The normal path is release.yml with its expected_migrations
+# input: ONE approval, then one window that migrates and rolls out. Use this
+# workflow only when the migration must land without a code rollout; it leaves
+# op-backend STOPPED at the end, for release.yml to roll out (the release guard
+# restores the old image if no release follows).
 #
-# Three defects fixed across revisions of this workflow:
-#   1. It asserted the DEPLOYED HEAD equalled the ref, forcing deploy-before-
-#      migrate. For an additive migration that is backwards.
-#   2. It ran `docker exec op-backend ... db:migrate`, i.e. inside the RUNNING
-#      container built from the OLD image, which does not contain the new
-#      migration file. It would have found nothing pending and exited 0.
-#   3. Its gates were operator assertions. Backup "evidence" was file existence
-#      and size; the write freeze was `!= true`, which passes when a variable is
-#      unset or misspelled; and immutability was an UPDATE against an empty
-#      table, which affects 0 rows and proves nothing.
+# Since 2026-12-21 the approval comes FIRST, with OP still serving. After it, the
+# job drains, arms the guard, stops op-backend and takes the dump itself
+# (deploy/release-window.sh), then verifies, restore-tests, migrates and proves
+# (deploy/migrate-in-window.sh). Any failure before the migration starts restarts
+# op-backend on the old image. Before, the operator stopped OP and dumped BEFORE
+# dispatching, and five attempts sat down 16 to 25 minutes waiting for a click.
 on:
   workflow_dispatch:
     inputs:
@@ -22,50 +21,32 @@ on:
       confirm:
         description: 'Type MIGRATE to confirm you intend to change the production schema'
         required: true
-      backup_path:
-        description: 'Absolute path on the server to the pg_dump artifact'
-        required: true
-      backup_sha256:
-        description: 'SHA-256 of that dump. Verified on the server; a mismatch aborts.'
-        required: true
       expected_migrations:
         description: 'Comma list (no spaces) of the migration file names this run applies, e.g. 20261213000001-pause-sbir-gov-source.js. The run fails if the applied set differs.'
         required: true
-      restore_report_path:
-        description: 'Optional: path to a retained restoration report for the same SHA-256'
-        required: false
 
 concurrency:
   group: production-release
   cancel-in-progress: false
 
 jobs:
-  migrate:
-    name: Apply pending migrations (pre-rollout)
+  preflight:
+    # Runs with no production gate: inputs are checked BEFORE anyone is asked to approve.
+    name: Check operator inputs
     runs-on: ubuntu-latest
-    # Requires the protected `production` environment with required reviewers.
-    environment: production
     steps:
       - name: Operator intent must be explicit
         env:
           EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
           CONFIRM: ${{ inputs.confirm }}
           REF: ${{ inputs.ref }}
-          BACKUP_PATH: ${{ inputs.backup_path }}
-          BACKUP_SHA256: ${{ inputs.backup_sha256 }}
         run: |
           set -euo pipefail
-          # Every input is checked here, from env, before the SSH step: the SSH
-          # script still pastes ref and backup_path, so only these shapes may reach it.
+          # Every input is checked here, from env, as ONE string ([[ =~ ]]; grep
+          # matches line by line, so a value with a newline would pass on its first
+          # line). The SSH step receives them only as env vars (envs:).
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::ref must be a full 40-character lowercase commit SHA"; exit 1; }
-          [[ "$BACKUP_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]] \
-            || { echo "::error::backup_path must be an absolute path of letters, digits and ._/-"; exit 1; }
-          [[ "$BACKUP_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-            || { echo "::error::backup_sha256 must be 64 lowercase hex characters"; exit 1; }
-          # Checked as ONE string with [[ =~ ]]: grep matches line by line, so a value
-          # with a newline would pass on its first line. The SSH step below also never
-          # pastes this value into its script; it receives it as an env var (envs:).
           re='^[0-9]{14}-[a-z0-9-]+\.js(,[0-9]{14}-[a-z0-9-]+\.js)*$'
           [[ "$EXPECTED_MIGRATIONS" =~ $re ]] \
             || { echo "::error::expected_migrations must be a comma list of migration file names"; exit 1; }
@@ -73,301 +54,65 @@ jobs:
           {
             echo "### Migration authorization"
             echo "- ref: ${REF}"
-            echo "- dump: ${BACKUP_PATH}"
-            echo "- expected sha256: ${BACKUP_SHA256}"
             echo "- expected migrations: ${EXPECTED_MIGRATIONS}"
+            echo "- after approval the job drains, stops op-backend and takes the dump itself"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify, restore-test, migrate and prove via SSH
+  migrate:
+    name: Apply pending migrations (pre-rollout)
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    # Requires the protected `production` environment with required reviewers.
+    # OP keeps serving while this waits for the approval.
+    environment: production
+    steps:
+      - name: Open the window, back up, migrate and prove via SSH
         uses: appleboy/ssh-action@v1
         env:
+          REF: ${{ inputs.ref }}
           EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          # Passed as an environment variable, never pasted into the script source.
-          envs: EXPECTED_MIGRATIONS
+          # Passed as environment variables, never pasted into the script source.
+          envs: REF,EXPECTED_MIGRATIONS
           script_stop: true
+          # ssh-action's default is 10m, shorter than drain (up to 20m) + dump +
+          # restore test + build. Cut off mid-run, the window would be left to the guard.
+          command_timeout: 120m
           script: |
             set -euo pipefail
             cd ${{ secrets.DEPLOY_PATH || '/opt/opportunity-pulse' }}
-            : > /tmp/release_evidence.txt
-
-            # op-backend is stopped during the freeze, so read credentials from the
-            # postgres container itself rather than from the application container.
-            DBU="$(docker exec op-postgres printenv POSTGRES_USER)"
-            DBN="$(docker exec op-postgres printenv POSTGRES_DB)"
-            psql_t() { docker exec op-postgres psql -U "$DBU" -d "$DBN" -t -A "$@"; }
-
-            ENV_FLAG=""
-            if [ -f .env.prod ]; then ENV_FLAG="--env-file .env.prod"; fi
-
-            # ---- Migration proofs come from the REVIEWED ref, not the old tree that
-            # is still checked out here: deploy/migrate-verify.sh (tested in
-            # backend/tests/integration/govPhase2MigrateVerify.integration.test.js).
-            git fetch origin --prune
-            MV=/tmp/op-migrate-verify.sh
-            git show "${{ inputs.ref }}:deploy/migrate-verify.sh" > "$MV"
-            export MV_PSQL="docker exec op-postgres psql -U $DBU -d $DBN -t -A"
+            : "${REF:?ref did not arrive via envs}"
             : "${EXPECTED_MIGRATIONS:?expected_migrations did not arrive via envs}"
-            bash "$MV" validate-list "$EXPECTED_MIGRATIONS"
-            echo "- expected migrations: ${EXPECTED_MIGRATIONS}" >> /tmp/release_evidence.txt
+            [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref is not a full SHA" >&2; exit 1; }
 
-            # ---------------------------------------------------------------
-            # PRE-MIGRATION WRITE FREEZE — enforced by absence of a writer,
-            # not by a feature flag.
-            #
-            # Why not a flag: INGESTION_SCHEDULER_ENABLED exists only in the
-            # release being prepared. Production at 6936c99 does not read it, so
-            # setting it would leave `printenv` reporting 'false' while the old
-            # scheduler stayed armed — a gate that passes while the thing it gates
-            # is still running. Requiring its log line instead would block
-            # activation forever, because old code never emits it.
-            #
-            # op-backend is the ONLY container that runs application code, so
-            # stopping it prevents every write path at once: cron schedulers, the
-            # manual scraper trigger, CSV/JSON ingest, document upload, rescoring
-            # and deep-vet jobs, and any admin API call. No enumeration of routes
-            # is required, because none of them have a process to run in.
-            # ---------------------------------------------------------------
-            # ---- ROLLBACK ANCHOR: the immutable image ID the current container was
-            # created from, captured BEFORE any build. Recovery uses this ID, not a
-            # tag, because tags move when the candidate is built.
-            PREV_IMAGE="$(docker inspect -f '{{.Image}}' op-backend 2>/dev/null || echo none)"
-            echo "rollback anchor: previous backend image = ${PREV_IMAGE}"
-            echo "- rollback image: ${PREV_IMAGE}" >> /tmp/release_evidence.txt
-
-            echo "--- write freeze: no application container may be running ---"
-            if docker ps --format '{{.Names}}' | grep -qx 'op-backend'; then
-              echo "FREEZE FAILED: op-backend is still running." >&2
-              echo "  Stop it first (see docs/gov-phase2/PRE-MIGRATION-FREEZE.md)." >&2
-              exit 1
-            fi
-            echo "  op-backend: not running"
-
-            # ---- RELEASE GUARD HEARTBEAT (deploy/release-guard.sh). While this
-            # run is alive, the server-side guard defers its safety restart. The
-            # loop writes nothing to stdout so it cannot hold the SSH session open,
-            # and it ends itself within 60s once this shell exits (it watches the
-            # parent PID rather than relying on an EXIT trap, which later steps reset).
-            if [ -x /usr/local/sbin/op-release-guard ]; then
-              GUARD_PARENT=$$
-              ( while kill -0 "$GUARD_PARENT" 2>/dev/null; do /usr/local/sbin/op-release-guard heartbeat >/dev/null 2>&1 || true; sleep 60; done ) >/dev/null 2>&1 &
-              echo "  release guard: heartbeat running ($(/usr/local/sbin/op-release-guard status))"
-            else
-              echo "WARNING: /usr/local/sbin/op-release-guard is not installed; no server-side safety restart." >&2
-            fi
-
-            # Leftover one-shot containers from an earlier `compose run` would also
-            # be application processes. There must be none.
-            STRAY=$(docker ps --format '{{.Names}}' | grep -E 'backend[-_]run[-_]' || true)
-            if [ -n "$STRAY" ]; then
-              echo "FREEZE FAILED: stray backend run container(s): ${STRAY}" >&2
-              exit 1
-            fi
-            echo "  no stray one-shot backend containers"
-
-            # Everything still up must be a non-writer: database, cache, proxy,
-            # static frontend, metrics, backup. Any other app container is a writer.
-            echo "  still running (expected non-writers only):"
-            docker ps --format '    {{.Names}} ({{.Image}})'
-
-            # The migration runner must not be able to start schedulers. That is
-            # asserted BEHAVIOURALLY, after the candidate image is built, against
-            # the image that will actually run the migration. See
-            # "ONE-SHOT ASSERTION" below. It cannot be asserted here, because the
-            # image that matters does not exist yet at this point.
-
-            # ---- INTEGRITY CHECKS (not prevention).
-            # These detect a change AFTER the fact and cover SELECTED state only:
-            # bonfire_opportunities.(id, close_date), the bonfire_opportunities row
-            # count, and the ingestion_logs row count. They do NOT cover other
-            # columns, other tables, or anything that happens after the final
-            # comparison. Prevention is the container stop above; these are a
-            # tripwire that the freeze held.
-            bash "$MV" snapshot /tmp/op-migrate-before.txt
-
-            # ---- DRAIN VERIFICATION.
-            #
-            # Draining happens BEFORE the stop, with the backend still up (see
-            # docs/gov-phase2/PRE-MIGRATION-FREEZE.md). By the time this runs the
-            # writer is already stopped, so a row still in status='running' can only
-            # mean a run was INTERRUPTED rather than allowed to finish.
-            #
-            # That is an abort, not a warning: migrating over a half-written
-            # ingestion run would bake its partial state into the baseline.
-            RUNNING=$(psql_t -c "select count(*) from ingestion_logs where status = 'running';")
-            if [ "$RUNNING" != "0" ]; then
-              echo "ABORT: ${RUNNING} ingestion run(s) still marked running while op-backend is stopped." >&2
-              echo "  A writer was force-stopped mid-run. Do NOT migrate." >&2
-              echo "  Restart op-backend on the previous image, let the run reach a terminal" >&2
-              echo "  status, drain again, then stop it gracefully and re-dispatch." >&2
-              exit 1
-            fi
-            echo "  drain verified: no interrupted ingestion runs"
-
-            # ---- RESTORE VERIFICATION — machine-verified, not asserted.
-            #
-            # RESTORED from fe4d0c7, where this logic was first added and then lost
-            # in 6845f42 during the freeze redesign. Between those commits the
-            # workflow still ADVERTISED verification it no longer performed: the
-            # step is named "Verify, restore-test, migrate and prove", and the
-            # backup_sha256 input still says "Verified on the server; a mismatch
-            # aborts". Neither was true, and the gap survived review. It was caught
-            # on 2026-09-30 when the operator had to perform the restore test by
-            # hand during a live maintenance window.
-            #
-            # "File exists and is >1 MiB" is not restoration evidence. This restores
-            # the dump into an isolated scratch database on the same server and
-            # compares against the live database. The scratch database is dropped on
-            # every exit path.
-            echo "--- restore verification ---"
-            test -f "${{ inputs.backup_path }}" \
-              || { echo "backup artifact not found: ${{ inputs.backup_path }}" >&2; exit 1; }
-
-            ACTUAL_SHA="$(sha256sum "${{ inputs.backup_path }}" | cut -d' ' -f1)"
-            echo "  dump sha256: ${ACTUAL_SHA}"
-            if [ "$ACTUAL_SHA" != "${{ inputs.backup_sha256 }}" ]; then
-              echo "DUMP SHA-256 MISMATCH" >&2
-              echo "  expected: ${{ inputs.backup_sha256 }}" >&2
-              echo "  actual:   ${ACTUAL_SHA}" >&2
-              exit 1
-            fi
-            echo "  sha256 matches the authorized value"
-
-            SCRATCH="restore_check_$(date -u +%Y%m%d%H%M%S)"
-            cleanup_scratch() {
-              docker exec op-postgres psql -U "$DBU" -d postgres \
-                -c "DROP DATABASE IF EXISTS ${SCRATCH};" >/dev/null 2>&1 || true
-            }
-            trap cleanup_scratch EXIT
-
-            docker exec op-postgres psql -U "$DBU" -d postgres -c "CREATE DATABASE ${SCRATCH};"
-
-            # Stream the dump in. Supports both plain-SQL and custom-format dumps.
-            if head -c 5 "${{ inputs.backup_path }}" | grep -q 'PGDMP'; then
-              docker exec -i op-postgres pg_restore -U "$DBU" -d "${SCRATCH}" --no-owner --no-privileges \
-                < "${{ inputs.backup_path }}"
-            else
-              docker exec -i op-postgres psql -U "$DBU" -d "${SCRATCH}" -v ON_ERROR_STOP=1 \
-                < "${{ inputs.backup_path }}" > /dev/null
-            fi
-
-            scratch_t() { docker exec op-postgres psql -U "$DBU" -d "${SCRATCH}" -t -A "$@"; }
-
-            # The dump was taken before this run, so restored values must be EQUAL
-            # under the write freeze proven above. Any drift means either the freeze
-            # leaked or the dump is not of this database.
-            #
-            # Beyond fe4d0c7's row and close_date comparison, this also compares the
-            # ingestion_logs count, the applied-migration count and the deadline
-            # checksum — the same checksum the freeze tripwire and the post-migration
-            # proof use, so a dump that disagrees with it is caught here rather than
-            # after the schema has changed.
-            RESTORE_FAIL=0
-            compare_restore() {
-              _label="$1"; _sql="$2"
-              _live="$(psql_t -c "$_sql")"; _rest="$(scratch_t -c "$_sql")"
-              if [ "$_live" = "$_rest" ]; then
-                echo "  OK    ${_label}: ${_live}"
-              else
-                echo "  FAIL  ${_label}: live=${_live} restored=${_rest}" >&2
-                RESTORE_FAIL=1
-              fi
-            }
-            compare_restore "bonfire_opportunities" "select count(*) from bonfire_opportunities;"
-            compare_restore "close_date non-null"   "select count(close_date) from bonfire_opportunities;"
-            compare_restore "ingestion_logs"        "select count(*) from ingestion_logs;"
-            compare_restore "SequelizeMeta"         'select count(*) from "SequelizeMeta";'
-            compare_restore "deadline checksum"     "select coalesce(md5(string_agg(id::text || coalesce(close_date::text,'-'), ',' order by id)),'empty') from bonfire_opportunities;"
-            [ "$RESTORE_FAIL" = "0" ] \
-              || { echo "RESTORE MISMATCH — dump does not match the live database. Do NOT migrate." >&2; exit 1; }
-
-            # And prove the restored copy is structurally queryable, not just present.
-            REST_TABLES=$(scratch_t -c "select count(*) from information_schema.tables where table_schema='public';")
-            [ "$REST_TABLES" -gt 10 ] \
-              || { echo "restored database has only ${REST_TABLES} tables — not a full dump" >&2; exit 1; }
-            echo "  restored schema has ${REST_TABLES} tables; restore VERIFIED"
-
-            # Drop the scratch copy now rather than at exit, so the migration below
-            # does not run alongside a full second copy of the database on disk.
-            cleanup_scratch
-            trap - EXIT
-            echo "  scratch database dropped"
-
-            # ---- Obtain the migration: check out the reviewed commit and BUILD
-            # the image from it. The running container is the old image.
+            # Both scripts come from the REVIEWED ref, not the old checked-out tree.
             git fetch origin --prune
-            git checkout --detach ${{ inputs.ref }}
-            test "$(git rev-parse HEAD)" = "$(git rev-parse ${{ inputs.ref }}^{commit})" \
-              || { echo "checkout did not land on ${{ inputs.ref }}" >&2; exit 1; }
+            RW=/tmp/op-release-window.sh
+            MIW=/tmp/op-migrate-in-window.sh
+            git show "${REF}:deploy/release-window.sh" > "$RW"
+            git show "${REF}:deploy/migrate-in-window.sh" > "$MIW"
 
-            docker compose $ENV_FLAG -f docker-compose.prod.yml build backend
+            # ---- OPEN THE WINDOW (after the approval): drain with OP up, arm the
+            # server-side guard, stop op-backend gracefully, dump AFTER the stop.
+            # From here any failure before `commit migrating` restarts the old code.
+            trap 'bash "$RW" abort' EXIT
+            bash "$RW" open --backup /tmp/op-release-backup.env
+            BACKUP_PATH="$(sed -n 's/^BACKUP_PATH=//p' /tmp/op-release-backup.env)"
+            BACKUP_SHA256="$(sed -n 's/^BACKUP_SHA256=//p' /tmp/op-release-backup.env)"
+            export REF EXPECTED_MIGRATIONS BACKUP_PATH BACKUP_SHA256 RW
 
-            # ---- ONE-SHOT ASSERTION (behavioural, post-build).
-            #
-            # The migration runs in a one-shot container. That is only safe if the
-            # one-shot command REPLACES the server startup; otherwise the server
-            # and its ingestion scheduler would boot inside it and break the freeze.
-            #
-            # Asserted by observation, against the image that will actually run the
-            # migration — hence after the build. A previous version inspected
-            # `.Config.Entrypoint` BEFORE the build and failed on any non-null
-            # value. That was wrong twice over: node:20-alpine always sets
-            # ENTRYPOINT ["docker-entrypoint.sh"], so the gate could never pass;
-            # and it inspected the OLD image, not the one about to be used.
-            # backend/Dockerfile declares only CMD, and the inherited entrypoint is
-            # Node's passthrough wrapper, which exec's whatever command it is given.
-            PROBE_OUT="$(docker compose $ENV_FLAG -f docker-compose.prod.yml \
-                           run --rm --no-deps -T backend node --version 2>&1 || true)"
-            echo "$PROBE_OUT" | grep -qE '^v[0-9]+\.' || {
-              echo "FREEZE FAILED: a one-shot command did not execute; it may not" >&2
-              echo "  replace the server startup. Do NOT migrate." >&2
-              echo "$PROBE_OUT" | tail -20 >&2
-              exit 1
-            }
-            if echo "$PROBE_OUT" | grep -qiE 'listening on|server started|scheduler|Xvfb'; then
-              echo "FREEZE FAILED: a one-shot run started the server, scheduler or X display." >&2
-              echo "$PROBE_OUT" | tail -20 >&2
-              exit 1
-            fi
-            echo "  one-shot assertion: command ran, no server/scheduler/X startup"
+            # ---- RELEASE GUARD HEARTBEAT: while this run is alive the guard defers
+            # its safety restart. Silent, and ends itself once this shell exits.
+            GUARD_PARENT=$$
+            ( while kill -0 "$GUARD_PARENT" 2>/dev/null; do /usr/local/sbin/op-release-guard heartbeat >/dev/null 2>&1 || true; sleep 60; done ) >/dev/null 2>&1 &
 
-            # Prove the artifact contains every declared migration before running it.
-            docker compose $ENV_FLAG -f docker-compose.prod.yml run --rm --no-deps -T backend \
-              ls -1 src/migrations | bash "$MV" check-image "$EXPECTED_MIGRATIONS"
+            bash "$MIW"
 
-            echo "--- pending BEFORE ---"
-            docker compose $ENV_FLAG -f docker-compose.prod.yml run --rm --no-deps -T backend \
-              npx sequelize-cli db:migrate:status | tail -20
-
-            # ---- MIGRATE from the one-shot container. Serving container untouched.
-            docker compose $ENV_FLAG -f docker-compose.prod.yml run --rm --no-deps -T backend \
-              npx sequelize-cli db:migrate
-
-            echo "--- pending AFTER ---"
-            docker compose $ENV_FLAG -f docker-compose.prod.yml run --rm --no-deps -T backend \
-              npx sequelize-cli db:migrate:status | tail -20
-
-            # ---- PROOF, not "the command exited 0": the newly applied set equals the
-            # declared set exactly (an undeclared migration fails too), and existing
-            # rows, deadline values and ingestion_logs are unchanged.
-            #
-            # The Phase-2-only proofs that used to live here (five EMPTY gov_* tables,
-            # nothing verified, a trigger probe expecting zero rows) were removed on
-            # 2026-12-13: production now holds gov data, so they would have failed
-            # every later migration AFTER it had committed, with the backend stopped.
-            bash "$MV" prove /tmp/op-migrate-before.txt "$EXPECTED_MIGRATIONS"
-
-            cat /tmp/release_evidence.txt
-            # ---- The freeze must SURVIVE this workflow. release.yml has its own
-            # approval, so the backend stays stopped until that approval lands.
-            if docker ps --format '{{.Names}}' | grep -qx 'op-backend'; then
-              echo "ABORT: op-backend is running at the end of migration." >&2
-              echo "  The freeze must persist until the approved release runs." >&2
-              exit 1
-            fi
-            echo "freeze preserved: op-backend still stopped, awaiting the approved release"
-
-            echo "Migrated from $(git rev-parse HEAD) at $(date -u). Serving container NOT restarted."
+            # Success: the freeze survives this workflow for release.yml. The guard
+            # stays armed and restores the old image if no release follows.
+            trap - EXIT
+            bash "$RW" close
+            echo "freeze preserved: op-backend still stopped, awaiting release.yml (guard: $(/usr/local/sbin/op-release-guard status))"
