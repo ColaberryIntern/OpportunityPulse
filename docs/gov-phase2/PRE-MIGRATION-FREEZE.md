@@ -1,5 +1,7 @@
 # Pre-migration write freeze — approved approach, operational detail
 
+> **Changed 2026-12-21: approve first, then the workflow opens the window.** Nobody stops `op-backend` by hand any more. Dispatch `release.yml` with `expected_migrations` (empty if the release has none) and approve whenever it suits you: OP keeps serving while the run waits. After the approval, `deploy/release-window.sh` drains (waits up to 20 min for no ingestion run in flight, read twice a minute apart, and gives up **without stopping anything** if that never happens), arms the release guard, runs `docker stop -t 60 op-backend`, and takes the `pg_dump -Fc` itself. Then `deploy/migrate-in-window.sh` restore-tests, migrates and proves, and the rollout follows in the **same** window. Any failure before `commit migrating` / `commit rollout` restarts the same container on the old image. After a commit point the guard owns recovery. Sections 1 and 2 below describe the steps the scripts now perform; where they say "operator", read "the workflow". `migrate.yml` remains for a migration without a rollout, and it leaves OP stopped for `release.yml`.
+
 **Nothing here has been executed.** Approach accepted in principle: a stopped-backend maintenance window, no separate pause-control release.
 
 ## Why the freeze is a stopped container, not a flag
@@ -142,17 +144,15 @@ The only flag-level lever against the generic scheduler on the old image is an *
 
 ## Sequence
 
-Build **before** the window; no image build happens during downtime.
+Since 2026-12-21. The operator only dispatches and approves.
 
 | # | Step | Serving? |
 |---|---|---|
-| 1 | Record `PREV_IMAGE` (immutable ID) | yes |
-| 2 | `docker compose -f docker-compose.prod.yml build backend` — pre-build the candidate | yes |
-| 3 | `pg_dump`; record its SHA-256 | yes |
-| 4 | **Drain**: `status='running'` reads 0 twice, a minute apart | yes |
-| 5 | **Window opens**: `docker compose stop -t 60 backend` | **no** |
-| 6 | Dispatch **`migrate.yml`** (release SHA + dump SHA-256). Verifies the freeze, aborts on an interrupted run, restore-tests the dump into a scratch database, migrates via the one-shot runner, proves the result, and asserts the backend is still stopped | **no** |
-| 7 | *(separate approval)* Dispatch **`release.yml`** (same SHA). Refuses if any migration is pending, rolls out the pre-built image, waits on `/api/v1/health/ready`, then requires `ingestion_scheduler_disabled` in **this** container's startup logs and validates all four flags as exactly `false` | **no** |
-| 8 | **Window closes** when readiness passes | yes |
+| 1 | Dispatch **`release.yml`**: full SHA, `DEPLOY`, `expected_config`, `expected_migrations`. Preflight validates every input with no approval needed | yes |
+| 2 | **Approve** the `production` gate, whenever convenient. No time limit, no outage while it waits | yes |
+| 3 | python3 precondition; `release-window.sh open`: drain, arm guard, `stop -t 60`, refuse if a run was interrupted, `pg_dump -Fc` after the stop | **no** from the stop |
+| 4 | `migrate-in-window.sh` (only with `expected_migrations`): dump SHA-256, restore test into a scratch DB, build, one-shot assertion, `commit migrating`, migrate, prove | **no** |
+| 5 | Freeze checks, baselines, pending-migration gate, `commit rollout`, `up -d --build`, readiness, post-rollout verification, guard disarm | **no** |
+| 6 | **Window closes** when readiness passes | yes |
 
-Enterprise stays on v1 throughout and is unavailable only for steps 5–8. Coordinate before opening.
+Outage = steps 3 to 6, machine time only: about 5 min for the dump, the restore test, and the build plus readiness. Human response time is no longer part of it.

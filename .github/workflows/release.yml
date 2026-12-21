@@ -7,7 +7,18 @@ name: Release (manual)
 # protection. Merging Phase 1 would have deployed Phase 1 alone and migrated
 # production unattended.
 #
-# ORDER: migrate.yml first, then this. Enforced below, not merely documented.
+# ONE APPROVAL, OP STILL UP (since 2026-12-21). Approve whenever it suits you:
+# op-backend keeps serving while this waits. After the approval the deploy job
+# opens the window itself (deploy/release-window.sh: drain, arm the server-side
+# guard, stop gracefully), and with expected_migrations it also dumps, restore-tests,
+# migrates and proves (deploy/migrate-in-window.sh) before the rollout, in the same
+# window. Any failure before the migration or rollout starts restarts op-backend on
+# the old image. Before this, the operator stopped OP BEFORE dispatching and the
+# outage included however long the click took: five attempts (2026-12-13..15) sat
+# down 16 to 25 minutes each and none was approved.
+#
+# ORDER: migrations always run before the rollout. Leave expected_migrations empty
+# only when the release has none; the pending-migration gate below refuses otherwise.
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +31,10 @@ on:
       expected_config:
         description: 'Expected service configuration for THIS release, comma-separated, e.g. BONFIRE_ENGINE_ENABLED=true,BONFIRE_SCRAPER_ENABLED=false. Declared by the operator; never inferred from production.'
         required: true
+      expected_migrations:
+        description: 'Comma list (no spaces) of the migration file names this release applies, e.g. 20261213000001-pause-sbir-gov-source.js. Empty = this release has no migrations. Applied in the same approved window, before the rollout.'
+        required: false
+        default: ''
       skip_preflight:
         description: 'Never use in a normal release. Requires a written reason below.'
         type: boolean
@@ -47,6 +62,7 @@ jobs:
           REF: ${{ inputs.ref }}
           RAW: ${{ inputs.expected_config }}
           SKIP_REASON: ${{ inputs.skip_reason }}
+          EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
         run: |
           set -euo pipefail
           if [ "$CONFIRM" != "DEPLOY" ]; then
@@ -60,6 +76,16 @@ jobs:
           reason_re='^[A-Za-z0-9 .,:_/()-]*$'
           [[ "$SKIP_REASON" =~ $reason_re && ${#SKIP_REASON} -le 300 ]] \
             || { echo "::error::skip_reason may only use letters, digits, spaces and .,:_/()-"; exit 1; }
+          # Optional. Checked as ONE string; the SSH step receives it only via envs:.
+          mig_re='^[0-9]{14}-[a-z0-9-]+\.js(,[0-9]{14}-[a-z0-9-]+\.js)*$'
+          EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-}"
+          if [ -n "$EXPECTED_MIGRATIONS" ]; then
+            [[ "$EXPECTED_MIGRATIONS" =~ $mig_re ]] \
+              || { echo "::error::expected_migrations must be empty or a comma list of migration file names"; exit 1; }
+            echo "migrations in this window: ${EXPECTED_MIGRATIONS}"
+          else
+            echo "no migrations declared for this release"
+          fi
 
           # Expected configuration is validated HERE, on the runner, in the
           # preflight job — before the operator interrupts production.
@@ -143,6 +169,8 @@ jobs:
     steps:
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1
+        env:
+          EXPECTED_MIGRATIONS: ${{ inputs.expected_migrations }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
@@ -151,9 +179,15 @@ jobs:
           # failed `git pull` did not stop the script: it rebuilt from the
           # unchanged tree and printed "Deploy successful".
           script_stop: true
+          # ssh-action's default is 10m, shorter than drain (up to 20m) + dump +
+          # restore test + build. Cut off mid-run, the window would be left to the guard.
+          command_timeout: 120m
+          # Passed as an environment variable, never pasted into the script source.
+          envs: EXPECTED_MIGRATIONS
           script: |
             set -euo pipefail
             cd ${{ secrets.DEPLOY_PATH || '/opt/opportunity-pulse' }}
+            EXPECTED_MIGRATIONS="${EXPECTED_MIGRATIONS:-}"
 
             # ---- TOOL PRECONDITIONS, before anything is measured, built or
             # rolled out. Post-rollout verification shells out to python3 for
@@ -162,10 +196,7 @@ jobs:
             # and would fail with the wrong message. Checked here so it fails
             # first and says what is actually wrong.
             #
-            # NOTE ON ORDERING: op-backend is stopped by the operator BEFORE this
-            # workflow is dispatched, so this guard runs after the service is
-            # already down. To fail before downtime begins, run the read-only
-            # check in docs/gov-phase2/RELEASE-HANDOFF.md during pre-flight.
+            # It runs BEFORE the window opens, so it fails with OP still serving.
             command -v python3 >/dev/null 2>&1 || {
               echo "PRECONDITION FAILED: python3 not found on the deploy host." >&2
               echo "  scripts/release/check_scheduler_evidence.py needs it to validate" >&2
@@ -173,6 +204,39 @@ jobs:
               exit 1
             }
             echo "precondition: python3 $(python3 --version 2>&1 | awk '{print $2}')"
+
+            # ---- OPEN THE WINDOW, after the approval. Scripts come from the
+            # REVIEWED ref, not the old checked-out tree. From here any failure
+            # before a commit point (`commit migrating` / `commit rollout`) restarts
+            # op-backend on the old image; after one, the release guard restores it.
+            git fetch origin --prune
+            RW=/tmp/op-release-window.sh
+            git show "${{ inputs.ref }}:deploy/release-window.sh" > "$RW"
+            trap 'bash "$RW" abort' EXIT
+            if [ -n "$EXPECTED_MIGRATIONS" ]; then
+              bash "$RW" open --backup /tmp/op-release-backup.env
+            else
+              bash "$RW" open
+            fi
+
+            # ---- RELEASE GUARD HEARTBEAT (deploy/release-guard.sh). While this
+            # run is alive, the server-side guard defers its safety restart. The
+            # loop writes nothing to stdout so it cannot hold the SSH session open,
+            # and it ends itself within 60s once this shell exits (it watches the
+            # parent PID rather than relying on an EXIT trap).
+            GUARD_PARENT=$$
+            ( while kill -0 "$GUARD_PARENT" 2>/dev/null; do /usr/local/sbin/op-release-guard heartbeat >/dev/null 2>&1 || true; sleep 60; done ) >/dev/null 2>&1 &
+            echo "  release guard: heartbeat running ($(/usr/local/sbin/op-release-guard status))"
+
+            # ---- MIGRATIONS, in the same window, before anything is rolled out.
+            if [ -n "$EXPECTED_MIGRATIONS" ]; then
+              MIW=/tmp/op-migrate-in-window.sh
+              git show "${{ inputs.ref }}:deploy/migrate-in-window.sh" > "$MIW"
+              BACKUP_PATH="$(sed -n 's/^BACKUP_PATH=//p' /tmp/op-release-backup.env)"
+              BACKUP_SHA256="$(sed -n 's/^BACKUP_SHA256=//p' /tmp/op-release-backup.env)"
+              REF="${{ inputs.ref }}" BACKUP_PATH="$BACKUP_PATH" BACKUP_SHA256="$BACKUP_SHA256" \
+                EXPECTED_MIGRATIONS="$EXPECTED_MIGRATIONS" RW="$RW" bash "$MIW"
+            fi
 
             # Database credentials are resolved inside collect-baselines.sh from
             # the postgres container (op-backend is stopped for the window, so it
@@ -205,19 +269,6 @@ jobs:
               exit 1
             fi
             echo "  op-backend: not running"
-
-            # ---- RELEASE GUARD HEARTBEAT (deploy/release-guard.sh). While this
-            # run is alive, the server-side guard defers its safety restart. The
-            # loop writes nothing to stdout so it cannot hold the SSH session open,
-            # and it ends itself within 60s once this shell exits (it watches the
-            # parent PID rather than relying on an EXIT trap, which later steps reset).
-            if [ -x /usr/local/sbin/op-release-guard ]; then
-              GUARD_PARENT=$$
-              ( while kill -0 "$GUARD_PARENT" 2>/dev/null; do /usr/local/sbin/op-release-guard heartbeat >/dev/null 2>&1 || true; sleep 60; done ) >/dev/null 2>&1 &
-              echo "  release guard: heartbeat running ($(/usr/local/sbin/op-release-guard status))"
-            else
-              echo "WARNING: /usr/local/sbin/op-release-guard is not installed; no server-side safety restart." >&2
-            fi
 
             # Leftover one-shot containers from an earlier `compose run` would also
             # be application processes. There must be none.
@@ -259,7 +310,6 @@ jobs:
             echo "rollback anchor: previous backend image = ${PREV_IMAGE}"
 
             # ---- Deploy an explicit commit, and REFUSE rather than merge.
-            git fetch origin --prune
             git checkout --detach ${{ inputs.ref }}
             test "$(git rev-parse HEAD)" = "$(git rev-parse ${{ inputs.ref }}^{commit})" \
               || { echo "checkout did not land on ${{ inputs.ref }}" >&2; exit 1; }
@@ -297,7 +347,9 @@ jobs:
               || { echo "${PENDING} migration(s) pending — run migrate.yml BEFORE deploying" >&2; exit 1; }
             echo "no pending migrations: safe to roll out code"
 
-            # ---- Roll out.
+            # ---- Roll out. POINT OF NO RETURN: from here a failure is answered by
+            # the release guard (it removes the candidate and restores PREV_IMAGE).
+            bash "$RW" commit rollout
             docker compose $ENV_FLAG -f docker-compose.prod.yml up -d --build
 
             # ---- READINESS, not liveness. /api/v1/health returns 200
@@ -373,13 +425,16 @@ jobs:
             # after post-rollout verification means a failed rollout leaves the
             # guard armed, and it restores PREV_IMAGE if nobody else does.
             if [ -x /usr/local/sbin/op-release-guard ]; then /usr/local/sbin/op-release-guard disarm; fi
+            trap - EXIT
+            bash "$RW" close
 
             # The before/after comparison that used to live here is now performed
             # by post-rollout-verify.sh above, across ALL measured labels including
             # the five gov_* counts — not just the three this block covered. The
             # FREEZE_* variables it compared against no longer exist.
 
-            # NO db:migrate here, deliberately. See migrate.yml.
+            # NO db:migrate here, deliberately: migrations run only through
+            # deploy/migrate-in-window.sh, with its dump, restore test and proof.
             echo "recovery: docker run/compose with image ${PREV_IMAGE} restores the previous code."
             echo "  Whether that image honours the pause depends on WHICH image it is."
             echo "  Images at or after f8689d2d read INGESTION_SCHEDULER_ENABLED and"
